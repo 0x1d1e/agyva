@@ -216,54 +216,54 @@ impl ChildSession {
         })
     }
 
-    /// Ask the group to exit, then force it after a bounded grace.
+    /// Ask the group to exit, sweep it, then reap the child exactly once.
     fn stop_group(&mut self) -> Result<Option<i32>> {
         // The unreaped child pins the group ID, even after direct-child exit.
         // Signal the group even if the slave already closed: survivors can
         // close their stdio without leaving the original group.
         self.signal_group(Signal::TERM)?;
-        let mut code = None;
-        let start = Instant::now();
-        while start.elapsed() < TERM_WAIT {
-            if let Some(code) = self.settled(&mut code)? {
-                self.group_signalled = true;
-                return Ok(Some(code));
-            }
-            thread::sleep(TICK);
-        }
+        self.wait_confirmed(TERM_WAIT)?;
 
+        // A child that exited on `SIGTERM` still leaves same-group survivors
+        // that ignored it, and only the unreaped leader keeps the group
+        // addressable, so sweep before the reap below releases it.
         self.signal_group(Signal::KILL)?;
-        let start = Instant::now();
-        while start.elapsed() < KILL_WAIT {
-            if let Some(code) = self.settled(&mut code)? {
-                self.group_signalled = true;
-                return Ok(Some(code));
-            }
-            thread::sleep(TICK);
+        if !self.wait_confirmed(KILL_WAIT)? {
+            return Ok(None);
         }
-        Ok(None)
+        self.reap()
     }
 
-    /// Confirm exit without reaping: the unreaped child pins the group ID for
-    /// the signal that may still be needed.
-    fn settled(&mut self, code: &mut Option<i32>) -> Result<Option<i32>> {
-        if !self.exited()? {
-            return Ok(None);
-        }
+    /// The child is a zombie, the PTY reached EOF, and no remembered
+    /// foreground group could still be alive. Does not reap, so the unreaped
+    /// leader keeps pinning the group ID for the next signal.
+    fn confirmed(&self) -> Result<bool> {
         // A descendant in a different group can keep the slave open. Make no
         // credential change unless we read through to actual EOF.
-        if !(self.relay.eof.load(SeqCst) && !self.relay.foreground.lock().unwrap().could_be_alive())
-        {
-            return Ok(None);
+        Ok(self.exited()?
+            && self.relay.eof.load(SeqCst)
+            && !self.relay.foreground.lock().unwrap().could_be_alive())
+    }
+
+    fn wait_confirmed(&self, wait: Duration) -> Result<bool> {
+        let start = Instant::now();
+        loop {
+            if self.confirmed()? {
+                return Ok(true);
+            }
+            if start.elapsed() >= wait {
+                return Ok(false);
+            }
+            thread::sleep(TICK);
         }
-        if code.is_none() {
-            *code = self
-                .child
-                .try_wait()
-                .map_err(pty_error)?
-                .map(|status| status.exit_code() as i32);
-        }
-        Ok(*code)
+    }
+
+    fn reap(&mut self) -> Result<Option<i32>> {
+        Ok(self
+            .child
+            .try_wait()
+            .map_err(pty_error)?
+            .map(|status| status.exit_code() as i32))
     }
 
     fn signal_group(&mut self, signal: Signal) -> Result<()> {

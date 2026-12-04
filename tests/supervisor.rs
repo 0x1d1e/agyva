@@ -798,6 +798,32 @@ IFS= read -r line
     }
 
     #[test]
+    fn quit_kills_a_same_group_helper_that_ignores_sigterm_and_closed_stdio() {
+        let s = Sandbox::ready(&[ALICE]);
+        fs::write(
+            &s.bin,
+            r#"#!/bin/sh
+set -eu
+cd "$WRAP_TEST_ROOT"
+if [ "${1:-}" = --version ]; then printf 'agy 1.5.9\n'; exit 0; fi
+(trap '' TERM HUP; exec sleep 30) </dev/null >/dev/null 2>&1 &
+printf '%s\n' "$!" > stubborn-helper
+printf 'READY\n'
+while :; do sleep 1; done
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&s.bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut p = s.wrap(&[]);
+        p.until("READY");
+        let helper = wait_pid(&s.path("stubborn-helper"));
+        p.send(QUIT);
+        assert_eq!(p.wait(), 0);
+        assert_stopped(helper);
+        s.assert_login(ALICE);
+    }
+
+    #[test]
     fn natural_child_exit_cleans_up_same_group_even_with_all_stdio_closed() {
         let s = Sandbox::ready(&[ALICE]);
         s.put("exit-now", "");
