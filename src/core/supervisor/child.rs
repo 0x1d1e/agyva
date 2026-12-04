@@ -1,0 +1,363 @@
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::RawFd;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
+use std::sync::mpsc::TrySendError;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use filedescriptor::{AsRawFileDescriptor, FileDescriptor};
+use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::io::Errno;
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, getpgid, getsid, kill_process_group,
+    test_kill_process_group, waitid,
+};
+use rustix::termios::{tcgetpgrp, tcgetwinsize, tcsetwinsize};
+
+use super::terminal::{TICK, Terminal, join_until};
+use crate::core::error::{Error, Result};
+
+const KILL_WAIT: Duration = Duration::from_secs(2);
+
+struct MasterFd(RawFd);
+
+impl AsRawFileDescriptor for MasterFd {
+    fn as_raw_file_descriptor(&self) -> RawFd {
+        self.0
+    }
+}
+
+struct Relay {
+    eof: AtomicBool,
+    closing: AtomicBool,
+    done: AtomicBool,
+    control: AtomicU8,
+    foreground: Mutex<OtherForeground>,
+}
+
+#[derive(Default)]
+struct OtherForeground {
+    groups: Vec<Pid>,
+    overflow: bool,
+}
+
+impl OtherForeground {
+    fn remember(&mut self, group: Pid) {
+        self.groups
+            .retain(|&pid| test_kill_process_group(pid) != Err(Errno::SRCH));
+        if self.groups.contains(&group) {
+            return;
+        }
+        if self.groups.len() == 16 {
+            self.overflow = true;
+        } else {
+            self.groups.push(group);
+        }
+    }
+
+    fn could_be_alive(&self) -> bool {
+        self.overflow
+            || self
+                .groups
+                .iter()
+                .any(|&group| test_kill_process_group(group) != Err(Errno::SRCH))
+    }
+}
+
+pub(super) struct ChildSession {
+    child: Box<dyn Child + Send + Sync>,
+    pid: Pid,
+    group_signalled: bool,
+    relay: Arc<Relay>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl ChildSession {
+    pub(super) fn spawn(
+        bin: &Path,
+        args: &[String],
+        cwd: &Path,
+        term: &Terminal,
+    ) -> Result<Option<Self>> {
+        let size = tcgetwinsize(term.tty())
+            .ok()
+            .filter(|size| size.ws_row > 0 && size.ws_col > 0)
+            .map_or(PtySize::default(), |size| PtySize {
+                rows: size.ws_row,
+                cols: size.ws_col,
+                pixel_width: size.ws_xpixel,
+                pixel_height: size.ws_ypixel,
+            });
+        let pty = native_pty_system().openpty(size).map_err(pty_error)?;
+        let fd = pty
+            .master
+            .as_raw_fd()
+            .ok_or_else(|| Error::backend("PTY has no master descriptor"))?;
+        let master = FileDescriptor::dup(&MasterFd(fd))
+            .and_then(|fd| fd.as_file())
+            .map_err(pty_error)?;
+        let flags = fcntl_getfl(&master).map_err(pty_error)?;
+        fcntl_setfl(&master, flags | OFlags::NONBLOCK).map_err(pty_error)?;
+        let writer = master.try_clone().map_err(pty_error)?;
+        let resize = master.try_clone().map_err(pty_error)?;
+        let tty = term.tty().try_clone().map_err(pty_error)?;
+
+        let mut cmd = CommandBuilder::new(bin);
+        cmd.cwd(cwd);
+        for arg in args {
+            cmd.arg(arg);
+        }
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("AGYVA_") {
+                cmd.env_remove(key);
+            }
+        }
+        if term.quitting() {
+            return Ok(None);
+        }
+        let mut child = pty.slave.spawn_command(cmd).map_err(pty_error)?;
+        drop(pty.master);
+        let Some(pid) = child.process_id().and_then(|id| Pid::from_raw(id as i32)) else {
+            let _ = child.kill();
+            return Err(Error::backend("could not identify the supervised child"));
+        };
+        if !owned_session(pid) {
+            let _ = child.kill();
+            let _ = child.try_wait();
+            return Err(Error::backend(
+                "could not verify the supervised process group",
+            ));
+        }
+
+        let relay = Arc::new(Relay {
+            eof: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            control: AtomicU8::new(0),
+            foreground: Mutex::default(),
+        });
+        term.input.lock().unwrap().accept(true);
+        let workers = vec![
+            {
+                let (relay, output) = (relay.clone(), term.output.clone());
+                thread::spawn(move || read_master(master, pid, &relay, &output))
+            },
+            {
+                let (relay, input) = (relay.clone(), term.input.clone());
+                thread::spawn(move || write_master(writer, &relay, &input))
+            },
+            {
+                let relay = relay.clone();
+                thread::spawn(move || {
+                    drop(pty.slave);
+                    resize_master(&resize, &tty, &relay.done);
+                })
+            },
+        ];
+        Ok(Some(Self {
+            child,
+            pid,
+            relay,
+            workers,
+            group_signalled: false,
+        }))
+    }
+
+    pub(super) fn exited(&self) -> Result<bool> {
+        observe_exit(self.pid).map_err(|e| Error::io("observing supervised child", e.into()))
+    }
+
+    pub(super) fn close(mut self, term: &Terminal, grace: Duration) -> Result<i32> {
+        term.input.lock().unwrap().accept(false);
+        self.relay.closing.store(true, SeqCst);
+        if !grace.is_zero() && !term.quitting() && !self.exited()? {
+            self.relay.control.store(1, SeqCst);
+            let start = Instant::now();
+            while !term.quitting() && !self.exited()? && start.elapsed() < grace {
+                if start.elapsed() >= grace / 2 {
+                    self.relay.control.store(2, SeqCst);
+                }
+                thread::sleep(TICK);
+            }
+        }
+
+        // The unreaped child pins the group ID, even after direct-child exit.
+        // Signal the group even if the slave already closed: survivors can
+        // close their stdio without leaving the original group.
+        self.signal_group()?;
+        let start = Instant::now();
+        let mut code = None;
+        while start.elapsed() < KILL_WAIT {
+            if code.is_none() {
+                code = self
+                    .child
+                    .try_wait()
+                    .map_err(pty_error)?
+                    .map(|status| status.exit_code() as i32);
+            }
+            // A descendant in a different group can keep the slave open. Make
+            // no credential change unless we read through to actual EOF.
+            if self.relay.eof.load(SeqCst)
+                && !self.relay.foreground.lock().unwrap().could_be_alive()
+                && let Some(code) = code
+            {
+                self.relay.done.store(true, SeqCst);
+                let start = Instant::now();
+                for worker in self.workers.drain(..) {
+                    join_until(worker, start, Duration::from_millis(100));
+                }
+                return Ok(code);
+            }
+            thread::sleep(TICK);
+        }
+        Err(Error::refused(
+            "could not confirm agy and its terminal closed",
+        ))
+    }
+
+    fn signal_group(&mut self) -> Result<()> {
+        // ECHILD means the PID is no longer pinned. Never signal it then.
+        self.exited()?;
+        match kill_process_group(self.pid, Signal::KILL) {
+            Ok(()) | Err(Errno::SRCH) => {
+                self.group_signalled = true;
+                Ok(())
+            }
+            Err(e) => Err(Error::io("stopping supervised process group", e.into())),
+        }
+    }
+}
+
+impl Drop for ChildSession {
+    fn drop(&mut self) {
+        if !self.group_signalled {
+            let _ = self.signal_group();
+        }
+        self.relay.done.store(true, SeqCst);
+    }
+}
+
+fn pty_error(error: impl std::fmt::Display) -> Error {
+    Error::io("supervising agy's PTY", io::Error::other(error.to_string()))
+}
+
+fn observe_exit(pid: Pid) -> rustix::io::Result<bool> {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    loop {
+        match waitid(WaitId::Pid(pid), options) {
+            Ok(result) => return Ok(result.is_some()),
+            Err(Errno::INTR) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn owned_session(pid: Pid) -> bool {
+    match (getpgid(Some(pid)), getsid(Some(pid))) {
+        (Ok(group), Ok(session)) => group == pid && session == pid,
+        (Err(Errno::SRCH), _) | (_, Err(Errno::SRCH)) => {
+            // The native Unix spawn calls setsid before exec and fails if it
+            // cannot. Darwin can stop reporting PGID/SID before we reap.
+            observe_exit(pid) == Ok(true)
+        }
+        _ => false,
+    }
+}
+
+fn read_master(
+    mut master: File,
+    leader: Pid,
+    relay: &Relay,
+    output: &std::sync::mpsc::SyncSender<Vec<u8>>,
+) {
+    let mut buf = [0; 4096];
+    let mut pending = None;
+    let mut next_probe = Instant::now();
+    let mut last_group = None;
+    while !relay.done.load(SeqCst) {
+        if Instant::now() >= next_probe {
+            next_probe = Instant::now() + TICK;
+            let group = tcgetpgrp(&master).ok().filter(|&group| group != leader);
+            if let Some(group) = group
+                && last_group != Some(group)
+                && getsid(Some(group)) == Ok(leader)
+            {
+                relay.foreground.lock().unwrap().remember(group);
+                last_group = Some(group);
+            } else if group.is_none() {
+                last_group = None;
+            }
+        }
+        if let Some(bytes) = pending.take()
+            && let Err(TrySendError::Full(bytes)) = output.try_send(bytes)
+            && !relay.closing.load(SeqCst)
+        {
+            pending = Some(bytes);
+            thread::sleep(TICK);
+            continue;
+        }
+        match master.read(&mut buf) {
+            Ok(0) => break,
+            Ok(count) => pending = Some(buf[..count].to_vec()),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(TICK),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.raw_os_error() == Some(Errno::IO.raw_os_error()) => break,
+            Err(_) => return,
+        }
+    }
+    relay.eof.store(true, SeqCst);
+}
+
+fn write_master(mut master: File, relay: &Relay, input: &std::sync::Mutex<super::terminal::Input>) {
+    let mut control = 0;
+    let mut pending = Vec::new();
+    while !relay.done.load(SeqCst) {
+        if relay.closing.load(SeqCst) {
+            let next = relay.control.load(SeqCst);
+            if next != control {
+                control = next;
+                pending = match control {
+                    1 => b"/exit\r".to_vec(),
+                    _ => b"\x03\x03".to_vec(),
+                };
+            } else if control == 0 {
+                pending.clear();
+            }
+        } else if pending.is_empty() {
+            input.lock().unwrap().take(&mut pending);
+        }
+        if !pending.is_empty() {
+            match master.write(&pending) {
+                Ok(count) => {
+                    pending.drain(..count);
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => return,
+            }
+        }
+        thread::sleep(TICK);
+    }
+}
+
+fn resize_master(master: &File, tty: &File, done: &AtomicBool) {
+    let mut prior = None;
+    while !done.load(SeqCst) {
+        if let Ok(size) = tcgetwinsize(tty) {
+            let value = (size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel);
+            if size.ws_row > 0 && size.ws_col > 0 && prior != Some(value) {
+                prior = Some(value);
+                let _ = tcsetwinsize(master, size);
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}

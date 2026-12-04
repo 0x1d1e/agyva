@@ -170,6 +170,57 @@ impl App {
             })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn require_wrap_identity(&self, expected: &str) -> Result<()> {
+        if self.live_account_id().as_deref() == Ok(expected)
+            && self.load_registry()?.active.as_deref() == Some(expected)
+        {
+            return Ok(());
+        }
+        Err(crate::core::error::Error::new(
+            ErrorKind::ConcurrentChange,
+            "the live login or active account no longer matches the account at launch",
+        ))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn read_wrap_quota(
+        &self,
+        _refresh: &StateLock,
+        expected: &str,
+        now: DateTime<Utc>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<ModelQuota>> {
+        use crate::core::error::Error;
+        use std::sync::atomic::Ordering;
+
+        self.require_wrap_identity(expected)?;
+        if self.pending_journal()?.is_some() {
+            return Err(Error::recovery_required(
+                "an interrupted switch awaits `agyva recover`",
+            ));
+        }
+        let provider = self.quota_provider();
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(Error::refused("quota check cancelled"));
+        }
+        let reading = provider.fetch_until(now, cancelled);
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(Error::refused("quota check cancelled"));
+        }
+        self.require_wrap_identity(expected)?;
+        match reading {
+            Reading::NoProvider(u) => Err(Error::backend(u.detail)),
+            Reading::Ran(r) => match r.groups {
+                Ok(groups) => Ok(groups),
+                Err(ref note) => {
+                    let class = classify(&r.signals, None);
+                    Err(Error::backend(unavailable_for(&class, &r, note).detail))
+                }
+            },
+        }
+    }
+
     pub fn refresh_active(&self, force: bool) -> Result<RefreshOutcome> {
         self.refresh_active_at(force, Utc::now())
     }

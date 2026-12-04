@@ -13,6 +13,11 @@ use crate::paths::Env;
 const ENV_INTERVAL_MS: &str = "AGYVA_WATCH_INTERVAL_MS";
 
 pub fn wrap_cmd(app: &App, args: &WrapArgs, quiet: bool) -> Result<i32> {
+    if args.auto_restart {
+        return Err(Error::usage(
+            "--auto-restart was removed. Use --model and press Ctrl+] then s to confirm a quota switch",
+        ));
+    }
     if args.poll_secs == 0 {
         return Err(Error::usage("--poll-secs must be greater than zero"));
     }
@@ -30,12 +35,9 @@ pub fn wrap_cmd(app: &App, args: &WrapArgs, quiet: bool) -> Result<i32> {
         model,
         initial_target: args.account.clone(),
         poll_interval,
-        auto_restart: args.auto_restart,
-        resume: !args.no_resume,
         drain_timeout: Duration::from_secs(args.drain_timeout_secs),
         quiet,
         agy_args: args.agy_args.clone(),
-        ..SupervisorConfig::default()
     };
     run_supervisor(app, &cfg)
 }

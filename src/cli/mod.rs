@@ -871,7 +871,7 @@ pub struct AutoArgs {
 
 #[derive(Debug, Args)]
 pub struct WrapArgs {
-    /// Model family to monitor for >90% quota rotation (`gemini` or `claude`).
+    /// Suggest a switch when this model family is over 90% used. Confirm with Ctrl+] then s.
     #[arg(long, value_enum, ignore_case = true)]
     pub model: Option<AutoModel>,
     /// Account selector to activate before launching `agy`.
@@ -880,14 +880,10 @@ pub struct WrapArgs {
     /// Quota polling interval in seconds when `--model` is set.
     #[arg(long, default_value_t = 60)]
     pub poll_secs: u64,
-    /// Automatically drain, switch, and respawn `agy` when quota triggers
-    /// (default: notify and wait for `Ctrl+] s`).
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub auto_restart: bool,
-    /// Start a fresh `agy` session after switching instead of passing
-    /// `--conversation <id>` or `-c`.
-    #[arg(long)]
-    pub no_resume: bool,
+    #[arg(long = "no-resume", hide = true)]
+    _no_resume: bool,
     /// Seconds to wait after sending `/exit` before hard-killing `agy`.
     #[arg(long, default_value_t = 5)]
     pub drain_timeout_secs: u64,

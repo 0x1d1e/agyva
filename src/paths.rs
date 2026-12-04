@@ -186,7 +186,4 @@ impl AgyPaths {
     pub fn presence_dir(&self) -> PathBuf {
         self.home.join("presence")
     }
-    pub fn last_conversations_file(&self) -> PathBuf {
-        self.home.join("cache").join("last_conversations.json")
-    }
 }

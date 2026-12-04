@@ -302,11 +302,11 @@ Fish completions also resolve saved aliases, `ep:<endpoint>`, profiles, and chec
 ### `agyva wrap`
 
 ```sh
-agyva wrap [--model gemini|claude] [--account <SELECTOR>] [--poll-secs 60] [--auto-restart] [--no-resume] [--drain-timeout-secs 5] [-- <AGY_ARGS...>]
+agyva wrap [--model gemini|claude] [--account <SELECTOR>] [--poll-secs 60] [--drain-timeout-secs 5] [-- <AGY_ARGS...>]
 ```
 
-Runs `agy` inside a PTY while keeping your terminal attached (on non-TTY stdin, interactive escape chords are disabled). Press `Ctrl+] s` to drain `agy` (`/exit`, then `Ctrl+C`, then bounded kill), switch accounts through the journaled path only after child termination is confirmed, and respawn `agy`; press `Ctrl+] q` to quit. If no alternate account exists, the running `agy` session stays active.
+Runs `agy` in an interactive terminal on Linux or macOS. `--account` explicitly activates a saved account before launch. Press `Ctrl+]` then `s` to select an alternate saved account, preferring the previous one. With no alternate, the session keeps running. Press `Ctrl+]` then `q` to quit. A quit interrupts graceful drain and prevents relaunch.
 
-With `--model`, polls active quota and notifies when usage exceeds 90%. Adding `--auto-restart` automatically drains, revalidates account identity/cooldown/candidate health under the login lock, switches, and respawns **only at a quiet idle boundary** (no recent PTY output and no unsaved prompt input; otherwise it notifies and waits for manual `Ctrl+] s`). If the live login changes externally during a session, automatic rotation is skipped.
+With `--model`, polls report low quota and leave the session running. When you press `Ctrl+]` then `s`, the wrapper checks for over 90% usage and an eligible account. It reads quota again after the confirmed drain and revalidates the login, cooldown and candidate under the login lock before switching. If quota recovers or the candidate changes after drain, the wrapper relaunches on the same verified login. `--auto-restart` has been removed.
 
-After switching, `agyva wrap` only passes `--conversation <id>` when `cache/last_conversations.json` was created or updated by the session that just ran. **Cross-account conversation resumption is unverified against live `agy`**; if a resumed spawn exits non-zero immediately, `agyva wrap` automatically falls back to a fresh session without `--conversation` (or pass `--no-resume` to always start fresh).
+The first launch uses your forwarded arguments, including explicit resume options. A relaunch starts a fresh session and removes `agy` resume flags before the forwarded `--` separator. The wrapper returns the child’s exit status after cleanup.

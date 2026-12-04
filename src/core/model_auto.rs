@@ -125,12 +125,14 @@ pub enum ModelAutoDecision {
     Switch {
         active_id: Option<String>,
         target: String,
+        target_id: String,
         remaining: f64,
     },
 }
 
 struct Candidate {
     alias: String,
+    id: String,
     remaining: f64,
 }
 
@@ -159,6 +161,16 @@ impl App {
             .as_ref()
             .and_then(|live| live.groups.as_deref())
             .unwrap_or(&[]);
+        self.decide_model_auto(family, groups, refreshed.account_id.as_deref(), now)
+    }
+
+    pub(crate) fn decide_model_auto(
+        &self,
+        family: ModelFamily,
+        groups: &[ModelQuota],
+        active: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<ModelAutoDecision> {
         let Some(remaining) = family_remaining(groups, family) else {
             return Ok(ModelAutoDecision::Hold(format!(
                 "{} was not reported; not switching",
@@ -178,16 +190,16 @@ impl App {
                 wait.as_secs().max(1)
             )));
         }
-        let active = refreshed.account_id.clone();
-        let Some(candidate) = self.best_candidate(family, active.as_deref(), now)? else {
+        let Some(candidate) = self.best_candidate(family, active, now)? else {
             return Ok(ModelAutoDecision::Hold(format!(
                 "no eligible account for {}; not switching",
                 family.label()
             )));
         };
         Ok(ModelAutoDecision::Switch {
-            active_id: active,
+            active_id: active.map(str::to_owned),
             target: candidate.alias,
+            target_id: candidate.id,
             remaining,
         })
     }
@@ -340,6 +352,7 @@ impl App {
             if replace {
                 best = Some(Candidate {
                     alias: account.alias.clone(),
+                    id: account.id.clone(),
                     remaining,
                 });
             }

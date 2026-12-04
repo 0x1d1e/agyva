@@ -8,7 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Added
 
-- `agyva wrap` PTY supervisor wrapper (`--model`, `--account`, `--poll-secs`, `--auto-restart`, `--no-resume`, `--drain-timeout-secs`): runs `agy` inside a PTY, strips `AGYVA_*` env vars, tracks startup account identity, supports manual `Ctrl+] s` switching (and `Ctrl+] q` quit), defers automatic restarts during active output or unsaved input, confirms child termination before switching, revalidates under the login lock, verifies conversation freshness before attempting `--conversation <id>` resume (unverified cross-account against live `agy`, with automatic fresh-session fallback if resume fails), and preserves policy notices.
+- `agyva wrap` supervises interactive `agy` sessions on Linux and macOS. Press `Ctrl+]` then `s` to confirm rotation and start a fresh session, or `Ctrl+]` then `q` to quit. Optional `--model` checks quota before and after draining, and credential changes require verified login and terminal teardown.
 
 ## [0.1.4] - 2026-11-26
 

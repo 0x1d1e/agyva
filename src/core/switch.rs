@@ -23,6 +23,8 @@
 //! A crash leaves the journal behind and `agyva recover` finishes or undoes
 //! the work.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use chrono::{DateTime, Utc};
 
 use crate::agy::companion::{self, Mode};
@@ -66,6 +68,22 @@ impl Live {
     }
 }
 
+pub(crate) struct WrapSwitchGuard<'a> {
+    pub(crate) expected_live: Option<&'a str>,
+    pub(crate) cancelled: &'a AtomicBool,
+}
+
+impl WrapSwitchGuard<'_> {
+    fn check_quit(&self) -> Result<()> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(Error::refused(
+                "switch cancelled before preparing credentials",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl App {
     pub fn switch(&self, selector: &str, force: bool) -> Result<SwitchOutcome> {
         let lock = self.lock_login()?;
@@ -81,7 +99,30 @@ impl App {
         automatic: bool,
         record_cooldown: bool,
     ) -> Result<SwitchOutcome> {
-        let mut outcome = self.switch_inner_locked(selector, force)?;
+        let outcome = self.switch_inner_locked(selector, force, None)?;
+        Ok(self.finish_switch(outcome, now, automatic, record_cooldown))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn switch_for_wrap(
+        &self,
+        _lock: &LoginLock,
+        target: &str,
+        automatic: bool,
+        guard: WrapSwitchGuard<'_>,
+    ) -> Result<SwitchOutcome> {
+        guard.check_quit()?;
+        let outcome = self.switch_inner_locked(target, false, Some(guard))?;
+        Ok(self.finish_switch(outcome, Utc::now(), automatic, true))
+    }
+
+    fn finish_switch(
+        &self,
+        mut outcome: SwitchOutcome,
+        now: DateTime<Utc>,
+        automatic: bool,
+        record_cooldown: bool,
+    ) -> SwitchOutcome {
         // A successful switch of any kind resets the auto-switch cooldown
         // (a manual `use` must win over pending automation); failures and
         // refusals leave the bookkeeping alone.
@@ -96,15 +137,29 @@ impl App {
                 ));
             }
         }
-        Ok(outcome)
+        outcome
     }
 
-    fn switch_inner_locked(&self, selector: &str, force: bool) -> Result<SwitchOutcome> {
+    fn switch_inner_locked(
+        &self,
+        selector: &str,
+        force: bool,
+        wrap: Option<WrapSwitchGuard<'_>>,
+    ) -> Result<SwitchOutcome> {
         self.require_no_pending()?;
         self.require_compat()?;
 
         let mut reg = self.load_registry()?;
-        let target = selector::resolve(&reg, selector)?.clone();
+        let target = if wrap
+            .as_ref()
+            .is_some_and(|guard| guard.expected_live.is_some())
+        {
+            reg.find(selector)
+                .ok_or_else(|| Error::refused("confirmed account is no longer saved"))?
+        } else {
+            selector::resolve(&reg, selector)?
+        }
+        .clone();
         let vault = self.vault()?;
         let snap = read_snapshot(vault, &self.dirs.snapshot_file(&target.id), &target.id)?;
         companion::preflight(&self.agy)?;
@@ -131,6 +186,17 @@ impl App {
         };
         let live = Live { raw, info };
         let live_id = live.id();
+        if let Some(guard) = &wrap {
+            guard.check_quit()?;
+            if let Some(expected) = guard.expected_live
+                && (live_id.as_deref() != Some(expected) || reg.active.as_deref() != Some(expected))
+            {
+                return Err(Error::new(
+                    ErrorKind::ConcurrentChange,
+                    "agy's login changed before preparing the confirmed switch",
+                ));
+            }
+        }
 
         if let Some(id) = &live_id {
             if *id == target.id {
@@ -161,6 +227,9 @@ impl App {
             reg.previous.clone(),
         );
         let outgoing_companion = ckpt.companion.clone();
+        if let Some(guard) = &wrap {
+            guard.check_quit()?;
+        }
         let name = if unsaved_login {
             self.checkpoints().write_pinned(vault, &ckpt)?
         } else {
