@@ -8,6 +8,7 @@ pub mod output;
 mod profiles_cmd;
 pub mod usage_out;
 mod watch_cmd;
+mod wrap_cmd;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
 pub use commands::{Io, run};
@@ -50,7 +51,7 @@ with AGYVA_TEST_MODE=1.";
                   Switching is manual (`agyva use`) unless you run `agyva auto` or a route\n\
                   group opts in (auto_switch = true plus `config set auto_switch_ack true`).",
     after_help = EXIT_CODES,
-    help_template = "{name} {version}\n{about-with-newline}\n{usage-heading} {usage}\n\nAccounts:\n  add          Save the current agy login\n  list (ls)    List saved accounts\n  use (switch) Switch account, `ep:<name>`, or `--profile`\n  current      Inspect agy's login\n  rename       Change an alias\n  remove       Forget a saved account\n\nCustom endpoints and workflows:\n  endpoint (ep) Manage custom endpoints and presets\n  bridge       Start a local protocol-translating HTTP bridge\n  env          Print shell exports for an endpoint or profile\n  exec         Run a command with endpoint/profile env (and optional --bridge)\n  profile (prof) Manage local `.agyva.toml` and global profiles\n\nQuota and health:\n  usage        Remaining quota by group and window\n  statusline   Fast cache-only summary for prompts and status bars\n  health       Account health and evidence\n  models       Cached model catalog (--refresh to update)\n  watch        Read-only foreground monitor\n  monitor (mon) Route-aware cache-only monitor (--interval)\n  auto         Rotate one model family when usage is over 90% (restart agy)\n\nRouting:\n  route        Rank saved accounts from cached quota (--for-model, apply)\n\nDiagnostics and recovery:\n  status (st)  State and pending recovery\n  doctor       Diagnose problems (--fix for safe repairs)\n  checkpoints (ckpt) List, restore, or prune encrypted checkpoints\n  recover      Finish or undo an interrupted switch\n\nTransfer and updates:\n  export       Save accounts to a portable encrypted archive\n  import       Add accounts from an archive (skips existing)\n  update       Check GitHub for a newer release; install on request\n\nSetup:\n  config       View, change, or reset settings\n  rekey        Rotate the vault key or passphrase\n  completions  Fish, Bash, Zsh, PowerShell or Elvish completion\n  version      agyva and agy versions\n  help         Help for a command\n\nOptions:\n{options}\n{after-help}",
+    help_template = "{name} {version}\n{about-with-newline}\n{usage-heading} {usage}\n\nAccounts:\n  add          Save the current agy login\n  list (ls)    List saved accounts\n  use (switch) Switch account, `ep:<name>`, or `--profile`\n  current      Inspect agy's login\n  rename       Change an alias\n  remove       Forget a saved account\n\nCustom endpoints and workflows:\n  endpoint (ep) Manage custom endpoints and presets\n  bridge       Start a local protocol-translating HTTP bridge\n  env          Print shell exports for an endpoint or profile\n  exec         Run a command with endpoint/profile env (and optional --bridge)\n  profile (prof) Manage local `.agyva.toml` and global profiles\n\nQuota and health:\n  usage        Remaining quota by group and window\n  statusline   Fast cache-only summary for prompts and status bars\n  health       Account health and evidence\n  models       Cached model catalog (--refresh to update)\n  watch        Read-only foreground monitor\n  monitor (mon) Route-aware cache-only monitor (--interval)\n  auto         Rotate one model family when usage is over 90% (restart agy)\n  wrap         Supervise `agy` in a PTY and auto-switch/resume across accounts\n\nRouting:\n  route        Rank saved accounts from cached quota (--for-model, apply)\n\nDiagnostics and recovery:\n  status (st)  State and pending recovery\n  doctor       Diagnose problems (--fix for safe repairs)\n  checkpoints (ckpt) List, restore, or prune encrypted checkpoints\n  recover      Finish or undo an interrupted switch\n\nTransfer and updates:\n  export       Save accounts to a portable encrypted archive\n  import       Add accounts from an archive (skips existing)\n  update       Check GitHub for a newer release; install on request\n\nSetup:\n  config       View, change, or reset settings\n  rekey        Rotate the vault key or passphrase\n  completions  Fish, Bash, Zsh, PowerShell or Elvish completion\n  version      agyva and agy versions\n  help         Help for a command\n\nOptions:\n{options}\n{after-help}",
     propagate_version = true
 )]
 pub struct Cli {
@@ -108,6 +109,8 @@ pub enum Command {
     Monitor(MonitorArgs),
     /// Rotate one model family when usage is over 90% (restart agy).
     Auto(AutoArgs),
+    /// Supervise `agy` inside a PTY to switch accounts and resume seamlessly.
+    Wrap(WrapArgs),
     /// Show per-account health (refreshes the active account).
     Health(HealthArgs),
     /// Show the cached model catalog (`agy models`); `--refresh` runs it now.
@@ -864,6 +867,33 @@ pub struct AutoArgs {
     /// Print one JSON result and exit.
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct WrapArgs {
+    /// Model family to monitor for >90% quota rotation (`gemini` or `claude`).
+    #[arg(long, value_enum, ignore_case = true)]
+    pub model: Option<AutoModel>,
+    /// Account selector to activate before launching `agy`.
+    #[arg(long)]
+    pub account: Option<String>,
+    /// Quota polling interval in seconds when `--model` is set.
+    #[arg(long, default_value_t = 60)]
+    pub poll_secs: u64,
+    /// Automatically drain, switch, and respawn `agy` when quota triggers
+    /// (default: notify and wait for `Ctrl+] s`).
+    #[arg(long)]
+    pub auto_restart: bool,
+    /// Start a fresh `agy` session after switching instead of passing
+    /// `--conversation <id>` or `-c`.
+    #[arg(long)]
+    pub no_resume: bool,
+    /// Seconds to wait after sending `/exit` before hard-killing `agy`.
+    #[arg(long, default_value_t = 5)]
+    pub drain_timeout_secs: u64,
+    /// Arguments passed through to `agy` (`-- [ARGS...]`).
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub agy_args: Vec<String>,
 }
 
 #[derive(Debug, Args)]
