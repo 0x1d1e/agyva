@@ -1,13 +1,14 @@
-//! Explicit one-family rotator for `agyva auto`.
+//! Explicit one-family rotator for `agyva auto` and the `agyva wrap` supervisor.
 //!
 //! This is not the monitor engine. It does not read `routing.toml`, does not
 //! require `auto_switch_ack`, and does not consult the session gate. The user
 //! asked for the switch; a running agy still keeps the login it already
-//! loaded, so the caller must print [`crate::core::policy::RESTART_NOTICE`].
+//! loaded, so `agyva auto` always prints [`crate::core::policy::RESTART_NOTICE`].
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::agy::credentials::parse_credential;
 use crate::core::app::App;
 use crate::core::auto::last_any_switch;
 use crate::core::error::{Error, Result};
@@ -72,6 +73,8 @@ pub struct ModelAutoOnce {
     pub restart_notice: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub policy_notice: Option<&'static str>,
 }
 
 impl ModelAutoOnce {
@@ -84,6 +87,7 @@ impl ModelAutoOnce {
             message,
             restart_notice: None,
             warnings: Vec::new(),
+            policy_notice: None,
         }
     }
 }
@@ -113,11 +117,16 @@ fn percent_text(pct: f64) -> String {
     format!("{pct:.1}%")
 }
 
-/// Decision from evaluating one model family's live quota without switching.
+/// Shared decision from evaluating one model family's live quota without
+/// executing a switch.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelAutoDecision {
     Hold(String),
-    Switch { target: String, remaining: f64 },
+    Switch {
+        active_id: Option<String>,
+        target: String,
+        remaining: f64,
+    },
 }
 
 struct Candidate {
@@ -127,8 +136,8 @@ struct Candidate {
 
 impl App {
     /// Live-read the active account and decide whether `family` should rotate,
-    /// without executing the switch. Used by both `model_auto_once` and the
-    /// PTY supervisor.
+    /// without executing the switch. Shared by `model_auto_once` and the PTY
+    /// supervisor.
     pub fn evaluate_model_auto(
         &self,
         family: ModelFamily,
@@ -169,77 +178,50 @@ impl App {
                 wait.as_secs().max(1)
             )));
         }
-        let active = refreshed.account_id.as_deref();
-        let Some(candidate) = self.best_candidate(family, active, now)? else {
+        let active = refreshed.account_id.clone();
+        let Some(candidate) = self.best_candidate(family, active.as_deref(), now)? else {
             return Ok(ModelAutoDecision::Hold(format!(
                 "no eligible account for {}; not switching",
                 family.label()
             )));
         };
         Ok(ModelAutoDecision::Switch {
+            active_id: active,
             target: candidate.alias,
             remaining,
         })
     }
 
-    /// One evaluation. Live-reads the active account, then may switch through
-    /// the journaled `use` path. Standby accounts are cache only.
-    pub fn model_auto_once(
+    /// Revalidate account identity, cooldown, candidate eligibility, and
+    /// suspension state under the login lock before executing a journaled
+    /// automatic switch.
+    pub fn apply_model_auto_switch(
         &self,
         family: ModelFamily,
+        expected_active_id: Option<&str>,
+        remaining: f64,
         now: DateTime<Utc>,
     ) -> Result<ModelAutoOnce> {
-        self.require_no_pending()?;
-        let refreshed = self.refresh_active(true)?;
-        if !matches!(refreshed.status, RefreshStatus::Refreshed) {
-            let detail = refreshed
-                .unavailable()
-                .map(|u| u.detail.clone())
-                .unwrap_or_else(|| "live refresh did not run".into());
-            return Err(Error::backend(format!(
-                "could not live-read the active account: {detail}"
-            )));
-        }
-        let groups = refreshed
-            .live
-            .as_ref()
-            .and_then(|live| live.groups.as_deref())
-            .unwrap_or(&[]);
-        let Some(remaining) = family_remaining(groups, family) else {
-            return Ok(ModelAutoOnce::hold(
-                family,
-                format!("{} was not reported; not switching", family.label()),
-            ));
-        };
-        if remaining >= REMAINING_SWITCH_BELOW {
-            return Ok(ModelAutoOnce::hold(
-                family,
-                format!(
-                    "{} remaining is {}; not switching",
-                    family.label(),
-                    percent_text(remaining)
-                ),
-            ));
-        }
-        if let Some(wait) = cooldown_remaining(&self.dirs, now)? {
-            return Ok(ModelAutoOnce::hold(
-                family,
-                format!(
-                    "cooling down for {}s after a switch; not switching",
-                    wait.as_secs().max(1)
-                ),
-            ));
-        }
-        let active = refreshed.account_id.as_deref();
-        let Some(candidate) = self.best_candidate(family, active, now)? else {
-            return Ok(ModelAutoOnce::hold(
-                family,
-                format!("no eligible account for {}; not switching", family.label()),
-            ));
-        };
-        // Recheck under the login lock so a manual `use` that landed while
-        // we were reading cache still wins.
         let lock = self.lock_login()?;
+
+        // 1. Revalidate live account identity under the lock.
+        let live_id = match self.native()?.read()? {
+            Some(raw) => parse_credential(raw.as_bytes())
+                .ok()
+                .map(|info| info.account_id()),
+            None => None,
+        };
+        if let Some(expected) = expected_active_id
+            && live_id.as_deref() != Some(expected)
+        {
+            drop(lock);
+            return Ok(ModelAutoOnce::hold(
+                family,
+                "active account changed externally; not switching".into(),
+            ));
+        }
+
+        // 2. Revalidate cooldown under the lock so a manual `use` still wins.
         if let Some(wait) = cooldown_remaining(&self.dirs, now)? {
             drop(lock);
             return Ok(ModelAutoOnce::hold(
@@ -250,6 +232,18 @@ impl App {
                 ),
             ));
         }
+
+        // 3. Revalidate candidate eligibility, freshness, and suspension state
+        //    under the lock (never trust a stale pre-drain target).
+        let active_for_pick = live_id.as_deref().or(expected_active_id);
+        let Some(candidate) = self.best_candidate(family, active_for_pick, now)? else {
+            drop(lock);
+            return Ok(ModelAutoOnce::hold(
+                family,
+                format!("no eligible account for {}; not switching", family.label()),
+            ));
+        };
+
         let outcome = self.switch_under_lock(&lock, &candidate.alias, false, now, true, true)?;
         drop(lock);
         if outcome.already_active {
@@ -276,7 +270,25 @@ impl App {
             ),
             restart_notice: Some(RESTART_NOTICE),
             warnings,
+            policy_notice: outcome.policy_notice,
         })
+    }
+
+    /// One evaluation. Live-reads the active account, then may switch through
+    /// the journaled `use` path after revalidating under the login lock.
+    pub fn model_auto_once(
+        &self,
+        family: ModelFamily,
+        now: DateTime<Utc>,
+    ) -> Result<ModelAutoOnce> {
+        match self.evaluate_model_auto(family, now)? {
+            ModelAutoDecision::Hold(msg) => Ok(ModelAutoOnce::hold(family, msg)),
+            ModelAutoDecision::Switch {
+                active_id,
+                remaining,
+                ..
+            } => self.apply_model_auto_switch(family, active_id.as_deref(), remaining, now),
+        }
     }
 
     fn best_candidate(

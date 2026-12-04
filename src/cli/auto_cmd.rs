@@ -131,6 +131,7 @@ mod tests {
             target: Some("bob".into()),
             message: "switched to bob because Gemini remaining is 5.0% (usage over 90%)".into(),
             restart_notice: Some(RESTART_NOTICE),
+            policy_notice: None,
             warnings: vec!["the login already changed to bob; still set: endpoints.json active endpoint `0123456789`; run `agyva use bob` again".into()],
         };
         let mut out = Vec::new();

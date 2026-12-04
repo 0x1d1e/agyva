@@ -1,4 +1,4 @@
-//! `agyva wrap`: PTY supervisor wrapper for seamless `agy` account rotation.
+//! `agyva wrap`: PTY supervisor wrapper for `agy` account rotation.
 
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use crate::paths::Env;
 
 const ENV_INTERVAL_MS: &str = "AGYVA_WATCH_INTERVAL_MS";
 
-pub fn wrap_cmd(app: &App, args: &WrapArgs) -> Result<i32> {
+pub fn wrap_cmd(app: &App, args: &WrapArgs, quiet: bool) -> Result<i32> {
     if args.poll_secs == 0 {
         return Err(Error::usage("--poll-secs must be greater than zero"));
     }
@@ -33,7 +33,9 @@ pub fn wrap_cmd(app: &App, args: &WrapArgs) -> Result<i32> {
         auto_restart: args.auto_restart,
         resume: !args.no_resume,
         drain_timeout: Duration::from_secs(args.drain_timeout_secs),
+        quiet,
         agy_args: args.agy_args.clone(),
+        ..SupervisorConfig::default()
     };
     run_supervisor(app, &cfg)
 }
