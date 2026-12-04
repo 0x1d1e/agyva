@@ -12,6 +12,7 @@ use crate::agy::discovery;
 use crate::agy::usage_run::{RunLimits, run_with_args_until};
 use crate::core::app::{App, LoginLock};
 use crate::core::error::{Error, ErrorKind, Result, exit};
+use crate::core::health::AccountHealth;
 use crate::core::model_auto::{ModelAutoDecision, ModelFamily};
 use crate::core::policy::RESTART_NOTICE;
 use crate::core::quota::ModelQuota;
@@ -212,6 +213,8 @@ impl Supervisor<'_> {
         let mut poll = None::<Worker<QuotaSample>>;
         let mut confirming = false;
         let mut confirm_requested = false;
+        let mut suspended = false;
+        let mut suspension_noted = false;
         let mut suggested = false;
         let rotation = loop {
             if self.term.quitting() || child.exited()? {
@@ -281,9 +284,24 @@ impl Supervisor<'_> {
                         _ => {}
                     }
                 }
+                let flagged = expected
+                    .as_deref()
+                    .is_some_and(|id| self.account_suspended(id));
+                suspended = flagged;
+                if flagged {
+                    if !suspension_noted {
+                        suspension_noted = true;
+                        self.term.status(
+                            "quota polling paused: the account is suspended (press Ctrl+] then s to check once)",
+                        );
+                    }
+                } else {
+                    suspension_noted = false;
+                }
             }
 
             if let (Some(id), Some(_), None) = (&expected, self.cfg.model, &poll)
+                && (!suspended || confirm_requested)
                 && (confirm_requested || last_poll.elapsed() >= self.cfg.poll_interval)
                 && !self.term.quitting()
             {
@@ -295,6 +313,17 @@ impl Supervisor<'_> {
         };
 
         Ok(rotation)
+    }
+
+    fn account_suspended(&self, id: &str) -> bool {
+        self.app
+            .quota_cache()
+            .load()
+            .accounts
+            .get(id)
+            .and_then(|e| e.health.as_ref())
+            .is_some_and(|h| h.state == AccountHealth::TermsSuspended)
+            || self.app.suspended_markers().get(id).is_some()
     }
 
     fn report_precheck_failure(

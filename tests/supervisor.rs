@@ -138,6 +138,10 @@ case "${1:-}" in
             printf 'synthetic usage error\n' >&2
             exit 1
         fi
+        if [ -f suspend-usage ]; then
+            printf 'PERMISSION_DENIED: this account has been disabled for violating the Terms of Service\n' >&2
+            exit 1
+        fi
         cat quota.json
         exit 0 ;;
 esac
@@ -439,6 +443,69 @@ done
         assert_eq!(p.wait(), 0);
         assert_eq!(s.launches().len(), 1);
         s.assert_login(ALICE);
+    }
+
+    #[test]
+    fn suspended_account_stops_background_polls_and_confirmation_polls_once() {
+        let s = Sandbox::ready(&[BOB, ALICE]);
+        s.put("suspend-usage", "");
+        let mut p = s.wrap(&["--model", "gemini", "--poll-secs", "1"]);
+        p.until("READY");
+        p.until("polling paused");
+        let first = usage_calls(&s);
+        assert_eq!(first, 1);
+        thread::sleep(Duration::from_millis(2_200));
+        assert_eq!(usage_calls(&s), first, "suspended account was polled again");
+
+        // Ctrl+] then s still checks exactly once.
+        p.send(SWITCH);
+        wait_usage(&s, first + 1);
+        thread::sleep(Duration::from_millis(1_200));
+        assert_eq!(
+            usage_calls(&s),
+            first + 1,
+            "confirmation must poll exactly once"
+        );
+        p.send(QUIT);
+        assert_eq!(p.wait(), 0);
+    }
+
+    #[test]
+    fn wrap_poll_records_quota_cache_and_history() {
+        let s = Sandbox::ready(&[BOB, ALICE]);
+        let mut p = s.wrap(&["--model", "gemini", "--poll-secs", "1"]);
+        p.until("READY");
+        p.until("remaining is 5.0%");
+        p.send(QUIT);
+        assert_eq!(p.wait(), 0);
+        let id = id_of(ALICE);
+        let cache = agyva::core::quota_cache::QuotaCache::new(&s.dirs).load();
+        let entry = cache.accounts.get(&id).expect("quota cache entry");
+        assert_eq!(entry.health.as_ref().unwrap().state, AccountHealth::Healthy);
+        assert!(
+            entry.last_successful_update.is_some(),
+            "a successful wrap poll is recorded in the cache"
+        );
+        let history = agyva::core::quota_history::QuotaHistory::new(&s.dirs).load();
+        assert!(
+            history.accounts.contains_key(&id),
+            "a successful wrap poll is recorded in the quota history"
+        );
+    }
+
+    fn usage_calls(s: &Sandbox) -> usize {
+        fs::read_to_string(s.path("usage.log"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    fn wait_usage(s: &Sandbox, want: usize) {
+        let start = Instant::now();
+        while usage_calls(s) < want {
+            assert!(start.elapsed() < LIMIT, "usage count stayed below {want}");
+            thread::sleep(TICK);
+        }
     }
 
     #[test]
