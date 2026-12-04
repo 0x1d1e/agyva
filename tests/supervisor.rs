@@ -586,15 +586,7 @@ fn supervisor_skips_auto_switch_when_account_changes_externally() {
 #[cfg(unix)]
 #[test]
 fn drain_child_kills_hung_process_within_bounded_timeout() {
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let hung_bin = tmp.path().join("hung-agy.sh");
-    // Ignores `/exit` and traps SIGINT (Ctrl+C), forcing hard kill.
-    let script = "#!/bin/sh\ntrap '' INT\nwhile true; do sleep 1; done\n";
-    std::fs::write(&hung_bin, script).unwrap();
-    std::fs::set_permissions(&hung_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let pty_system = portable_pty::native_pty_system();
     let pair = pty_system
@@ -606,7 +598,10 @@ fn drain_child_kills_hung_process_within_bounded_timeout() {
         })
         .unwrap();
     let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
-    let cmd = portable_pty::CommandBuilder::new(&hung_bin);
+    // Run `/bin/sh -c` directly (avoids macOS Gatekeeper/syspolicyd delay on
+    // freshly written temp scripts) ignoring `/exit` and trapping SIGINT.
+    let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
+    cmd.args(["-c", "trap '' INT; while true; do sleep 1; done"]);
     let mut child = pair.slave.spawn_command(cmd).unwrap();
     drop(pair.slave);
 
@@ -615,11 +610,11 @@ fn drain_child_kills_hung_process_within_bounded_timeout() {
         &mut child,
         &writer,
         Duration::from_millis(200),
-        Duration::from_secs(2),
+        Duration::from_secs(5),
     );
     assert!(matches!(outcome, DrainOutcome::Exited(_)), "{outcome:?}");
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < Duration::from_secs(6),
         "drain took too long: {:?}",
         start.elapsed()
     );
