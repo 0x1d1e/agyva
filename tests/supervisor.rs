@@ -149,6 +149,7 @@ esac
 printf '%s\n' "$$" > interactive-pid
 if [ -f no-read ]; then stty raw -echo; fi
 printf 'READY\n'
+if [ -f ignore-term ]; then trap '' TERM; fi
 if [ -f exit-now ]; then
     if [ -f closed-stdio ]; then
         (trap '' HUP; exec sleep 30) </dev/null >/dev/null 2>&1 &
@@ -608,10 +609,42 @@ done
     }
 
     #[test]
+    fn quit_lets_a_cooperative_child_flush_on_sigterm() {
+        let s = Sandbox::ready(&[ALICE]);
+        fs::write(
+            &s.bin,
+            r#"#!/bin/sh
+set -eu
+cd "$WRAP_TEST_ROOT"
+if [ "${1:-}" = --version ]; then printf 'agy 1.5.9\n'; exit 0; fi
+printf '%s\n' "$$" > interactive-pid
+trap 'printf "TERM\n" > graceful-marker; exit 0' TERM
+printf 'READY\n'
+while :; do sleep 1; done
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&s.bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut p = s.wrap(&[]);
+        p.until("READY");
+        let child = wait_pid(&s.path("interactive-pid"));
+        p.send(QUIT);
+        assert_eq!(p.wait(), 0);
+        assert_eq!(
+            fs::read_to_string(s.path("graceful-marker"))
+                .unwrap()
+                .trim(),
+            "TERM"
+        );
+        assert_stopped(child);
+    }
+
+    #[test]
     fn quit_wins_over_queued_switch_and_blocked_pty_input_and_output() {
         for flood_output in [false, true] {
             let s = Sandbox::ready(&[BOB, ALICE]);
             s.put("no-read", "");
+            s.put("ignore-term", "");
             if flood_output {
                 s.put("flood-output", "");
             }
@@ -757,7 +790,9 @@ IFS= read -r line
         assert_eq!(code, 1);
         assert!(
             String::from_utf8_lossy(&p.seen)
-                .contains("could not confirm agy and its terminal closed")
+                .contains("could not confirm agy and its terminal closed"),
+            "seen: {}",
+            String::from_utf8_lossy(&p.seen)
         );
         s.assert_login(ALICE);
     }

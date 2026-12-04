@@ -23,6 +23,8 @@ use super::terminal::{TICK, Terminal, join_until};
 use crate::core::error::{Error, Result};
 
 const KILL_WAIT: Duration = Duration::from_secs(2);
+const TERM_WAIT: Duration = Duration::from_secs(1);
+const SESSION_WAIT: Duration = Duration::from_millis(100);
 
 struct MasterFd(RawFd);
 
@@ -192,49 +194,80 @@ impl ChildSession {
             }
         }
 
+        let Some(code) = self.stop_group()? else {
+            return Err(Error::refused(
+                "could not confirm agy and its terminal closed",
+            ));
+        };
+        self.relay.done.store(true, SeqCst);
+        let start = Instant::now();
+        for worker in self.workers.drain(..) {
+            join_until(worker, start, Duration::from_millis(100));
+        }
+        Ok(ClosedSession {
+            code,
+            drain_started,
+        })
+    }
+
+    /// Ask the group to exit, then force it after a bounded grace.
+    fn stop_group(&mut self) -> Result<Option<i32>> {
         // The unreaped child pins the group ID, even after direct-child exit.
         // Signal the group even if the slave already closed: survivors can
         // close their stdio without leaving the original group.
-        self.signal_group()?;
-        let start = Instant::now();
+        self.signal_group(Signal::TERM)?;
         let mut code = None;
-        while start.elapsed() < KILL_WAIT {
-            if code.is_none() {
-                code = self
-                    .child
-                    .try_wait()
-                    .map_err(pty_error)?
-                    .map(|status| status.exit_code() as i32);
-            }
-            // A descendant in a different group can keep the slave open. Make
-            // no credential change unless we read through to actual EOF.
-            if self.relay.eof.load(SeqCst)
-                && !self.relay.foreground.lock().unwrap().could_be_alive()
-                && let Some(code) = code
-            {
-                self.relay.done.store(true, SeqCst);
-                let start = Instant::now();
-                for worker in self.workers.drain(..) {
-                    join_until(worker, start, Duration::from_millis(100));
-                }
-                return Ok(ClosedSession {
-                    code,
-                    drain_started,
-                });
+        let start = Instant::now();
+        while start.elapsed() < TERM_WAIT {
+            if let Some(code) = self.settled(&mut code)? {
+                self.group_signalled = true;
+                return Ok(Some(code));
             }
             thread::sleep(TICK);
         }
-        Err(Error::refused(
-            "could not confirm agy and its terminal closed",
-        ))
+
+        self.signal_group(Signal::KILL)?;
+        let start = Instant::now();
+        while start.elapsed() < KILL_WAIT {
+            if let Some(code) = self.settled(&mut code)? {
+                self.group_signalled = true;
+                return Ok(Some(code));
+            }
+            thread::sleep(TICK);
+        }
+        Ok(None)
     }
 
-    fn signal_group(&mut self) -> Result<()> {
+    /// Confirm exit without reaping: the unreaped child pins the group ID for
+    /// the signal that may still be needed.
+    fn settled(&mut self, code: &mut Option<i32>) -> Result<Option<i32>> {
+        if !self.exited()? {
+            return Ok(None);
+        }
+        // A descendant in a different group can keep the slave open. Make no
+        // credential change unless we read through to actual EOF.
+        if !(self.relay.eof.load(SeqCst) && !self.relay.foreground.lock().unwrap().could_be_alive())
+        {
+            return Ok(None);
+        }
+        if code.is_none() {
+            *code = self
+                .child
+                .try_wait()
+                .map_err(pty_error)?
+                .map(|status| status.exit_code() as i32);
+        }
+        Ok(*code)
+    }
+
+    fn signal_group(&mut self, signal: Signal) -> Result<()> {
         // ECHILD means the PID is no longer pinned. Never signal it then.
         self.exited()?;
-        match kill_process_group(self.pid, Signal::KILL) {
+        match kill_process_group(self.pid, signal) {
             Ok(()) | Err(Errno::SRCH) => {
-                self.group_signalled = true;
+                if signal == Signal::KILL {
+                    self.group_signalled = true;
+                }
                 Ok(())
             }
             Err(e) => Err(Error::io("stopping supervised process group", e.into())),
@@ -245,7 +278,7 @@ impl ChildSession {
 impl Drop for ChildSession {
     fn drop(&mut self) {
         if !self.group_signalled {
-            let _ = self.signal_group();
+            let _ = self.stop_group();
         }
         self.relay.done.store(true, SeqCst);
     }
@@ -267,14 +300,24 @@ fn observe_exit(pid: Pid) -> rustix::io::Result<bool> {
 }
 
 fn owned_session(pid: Pid) -> bool {
-    match (getpgid(Some(pid)), getsid(Some(pid))) {
-        (Ok(group), Ok(session)) => group == pid && session == pid,
-        (Err(Errno::SRCH), _) | (_, Err(Errno::SRCH)) => {
-            // The native Unix spawn calls setsid before exec and fails if it
-            // cannot. Darwin can stop reporting PGID/SID before we reap.
-            observe_exit(pid) == Ok(true)
+    let start = Instant::now();
+    loop {
+        match (getpgid(Some(pid)), getsid(Some(pid))) {
+            (Ok(group), Ok(session)) if group == pid && session == pid => return true,
+            (Err(Errno::SRCH), _) | (_, Err(Errno::SRCH)) => {
+                // The native Unix spawn calls setsid before exec and fails if
+                // it cannot. Darwin can stop reporting PGID/SID before we reap.
+                return observe_exit(pid) == Ok(true);
+            }
+            (Ok(_), Ok(_)) => {}
+            _ => return false,
         }
-        _ => false,
+        // portable-pty forks with pre_exec and does not handshake before the
+        // child calls setsid, so the inherited group can be visible briefly.
+        if start.elapsed() >= SESSION_WAIT {
+            return false;
+        }
+        thread::sleep(TICK);
     }
 }
 
