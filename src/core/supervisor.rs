@@ -477,10 +477,23 @@ pub fn drain_child(
         thread::sleep(Duration::from_millis(25));
     }
     let _ = child.kill();
-    let kill_deadline = Instant::now() + kill_confirm_timeout;
+    let kill_start = Instant::now();
+    let kill_deadline = kill_start + kill_confirm_timeout;
+    let hard_kill_at = kill_start + (kill_confirm_timeout / 4).min(Duration::from_millis(250));
+    let mut sent_sigkill = false;
     while Instant::now() < kill_deadline {
         if let Ok(Some(status)) = child.try_wait() {
             return DrainOutcome::Exited(status.exit_code() as i32);
+        }
+        if !sent_sigkill && Instant::now() >= hard_kill_at {
+            sent_sigkill = true;
+            #[cfg(unix)]
+            if let Some(raw_pid) = child.process_id()
+                && let Some(pid) = rustix::process::Pid::from_raw(raw_pid as i32)
+            {
+                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
         }
         thread::sleep(Duration::from_millis(25));
     }
