@@ -232,7 +232,8 @@ fn wait_for_cancellable_child(
     // process_group(0) ran before exec. Reap only after signalling that group,
     // including when the program exited but a helper still has its pipes open.
     match kill_process_group(pid, Signal::KILL) {
-        Ok(()) | Err(Errno::SRCH) => {}
+        // A group made only of unreaped zombies answers `EPERM` on macOS.
+        Ok(()) | Err(Errno::SRCH) | Err(Errno::PERM) => {}
         Err(e) => {
             let _ = child.kill();
             return Err(e.into());

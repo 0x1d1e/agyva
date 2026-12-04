@@ -48,10 +48,16 @@ struct OtherForeground {
     overflow: bool,
 }
 
+/// XNU skips zombie members and answers `EPERM` when a group has no live
+/// member left, so `SRCH` is not the only "gone" answer.
+fn group_is_gone(result: rustix::io::Result<()>) -> bool {
+    matches!(result, Err(Errno::SRCH | Errno::PERM))
+}
+
 impl OtherForeground {
     fn remember(&mut self, group: Pid) {
         self.groups
-            .retain(|&pid| test_kill_process_group(pid) != Err(Errno::SRCH));
+            .retain(|&pid| !group_is_gone(test_kill_process_group(pid)));
         if self.groups.contains(&group) {
             return;
         }
@@ -67,7 +73,7 @@ impl OtherForeground {
             || self
                 .groups
                 .iter()
-                .any(|&group| test_kill_process_group(group) != Err(Errno::SRCH))
+                .any(|&group| !group_is_gone(test_kill_process_group(group)))
     }
 }
 
@@ -264,14 +270,15 @@ impl ChildSession {
         // ECHILD means the PID is no longer pinned. Never signal it then.
         self.exited()?;
         match kill_process_group(self.pid, signal) {
-            Ok(()) | Err(Errno::SRCH) => {
-                if signal == Signal::KILL {
-                    self.group_signalled = true;
-                }
-                Ok(())
-            }
-            Err(e) => Err(Error::io("stopping supervised process group", e.into())),
+            // A group made only of unreaped zombies answers `EPERM` on macOS.
+            Ok(()) => {}
+            Err(errno) if group_is_gone(Err(errno)) => {}
+            Err(e) => return Err(Error::io("stopping supervised process group", e.into())),
         }
+        if signal == Signal::KILL {
+            self.group_signalled = true;
+        }
+        Ok(())
     }
 }
 
@@ -411,5 +418,19 @@ fn resize_master(master: &File, tty: &File, done: &AtomicBool) {
             }
         }
         thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_is_gone;
+    use rustix::io::Errno;
+
+    #[test]
+    fn zombie_only_group_counts_as_gone() {
+        assert!(group_is_gone(Err(Errno::SRCH)));
+        assert!(group_is_gone(Err(Errno::PERM)));
+        assert!(!group_is_gone(Err(Errno::INVAL)));
+        assert!(!group_is_gone(Ok(())));
     }
 }
