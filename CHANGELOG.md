@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+
+- `agyva wrap` PTY supervisor wrapper (`--model`, `--account`, `--poll-secs`, `--auto-restart`, `--no-resume`, `--drain-timeout-secs`): runs `agy` inside a PTY, strips `AGYVA_*` env vars, supports manual `Ctrl+] s` switching, and optionally drains, switches via the journaled path, and respawns `agy --conversation <id>` (from `cache/last_conversations.json`) when quota usage exceeds 90%.
+
 ## [0.1.4] - 2026-11-26
 
 ### Security

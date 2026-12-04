@@ -298,3 +298,11 @@ agyva completions elvish > agyva.elv
 ```
 
 Fish completions also resolve saved aliases, `ep:<endpoint>`, profiles, and checkpoints via read-only `--json` calls (no keyring access).
+
+### `agyva wrap`
+
+```sh
+agyva wrap [--model gemini|claude] [--account <SELECTOR>] [--poll-secs 60] [--auto-restart] [--no-resume] [--drain-timeout-secs 5] [-- <AGY_ARGS...>]
+```
+
+Runs `agy` inside a PTY while keeping your terminal attached. Press `Ctrl+] s` at any time to gracefully drain `agy` (`/exit`), switch accounts through the journaled path, and respawn `agy --conversation <id>` (reading `cache/last_conversations.json`) or `agy -c`. With `--model`, polls active quota and notifies when usage exceeds 90%; add `--auto-restart` to drain, switch, and respawn automatically. Pass `--no-resume` to start a fresh session after switching.
