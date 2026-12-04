@@ -543,7 +543,7 @@ fn supervisor_skips_auto_switch_when_account_changes_externally() {
     .unwrap();
     seed_cached_quota(&app, BOB, 85.0, AccountHealth::Healthy);
 
-    // Fake agy runs for 0.8s and exits 0; meanwhile an external writer swaps
+    // Fake agy runs for 0.5s and exits 0; meanwhile an external writer swaps
     // live login from ALICE to CAROL while the child is alive.
     let fake_bin = rig.tmp.path().join("fake-agy-drift.sh");
     let script = "#!/bin/sh\nsleep 0.8\nexit 0\n";
@@ -598,6 +598,18 @@ fn drain_child_kills_hung_process_within_bounded_timeout() {
         })
         .unwrap();
     let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
+    // Drain the PTY master on a background thread (just like `run_supervisor`
+    // does); on macOS/XNU, unread echoed bytes in the PTY output queue can
+    // block slave `ttyclose()` during child exit until the master reads them.
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let _reader_thread = std::thread::spawn(move || {
+        let mut buf = [0u8; 1024];
+        while let Ok(n) = std::io::Read::read(&mut reader, &mut buf) {
+            if n == 0 {
+                break;
+            }
+        }
+    });
     // Run `/bin/sh -c` directly (avoids macOS Gatekeeper/syspolicyd delay on
     // freshly written temp scripts) ignoring `/exit` and trapping SIGINT.
     let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
@@ -612,6 +624,8 @@ fn drain_child_kills_hung_process_within_bounded_timeout() {
         Duration::from_millis(200),
         Duration::from_secs(5),
     );
+    drop(writer);
+    drop(pair.master);
     assert!(matches!(outcome, DrainOutcome::Exited(_)), "{outcome:?}");
     assert!(
         start.elapsed() < Duration::from_secs(6),
