@@ -150,6 +150,12 @@ impl ChildSession {
         }
         let mut child = pty.slave.spawn_command(cmd).map_err(pty_error)?;
         drop(pty.master);
+        // A quit that raced the spawn must not leave an unsupervised child.
+        if term.quitting() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
         let Some(pid) = child.process_id().and_then(|id| Pid::from_raw(id as i32)) else {
             let _ = child.kill();
             return Err(Error::backend("could not identify the supervised child"));

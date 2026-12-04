@@ -12,6 +12,12 @@
 //! 7. commit the registry (`Committed`), then best-effort cleanup (journal,
 //!    checkpoint pruning): a cleanup failure is a warning, not an error
 //!
+//! In a wrap switch, a quit is honored up to the credential write: the
+//! check sits immediately before step 5's native write, so a quit there drops
+//! the journal and checkpoint without touching agy's login. Once that write
+//! has begun the transaction always finishes (or fails through the normal
+//! rollback/recovery rules below).
+//!
 //! A failure after step 2 rolls back from the checkpoint, except that:
 //!
 //! * a login that changed underneath us is never overwritten by a rollback
@@ -74,8 +80,12 @@ pub(crate) struct WrapSwitchGuard<'a> {
 }
 
 impl WrapSwitchGuard<'_> {
+    fn quitting(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
     fn check_quit(&self) -> Result<()> {
-        if self.cancelled.load(Ordering::SeqCst) {
+        if self.quitting() {
             return Err(Error::refused(
                 "switch cancelled before preparing credentials",
             ));
@@ -246,8 +256,19 @@ impl App {
             &snap,
             &live,
             outgoing_companion,
+            wrap.as_ref(),
         );
         if let Err(e) = steps {
+            // A quit before the credential write has nothing to undo: drop the
+            // journal and checkpoint instead of rolling back over an untouched
+            // login (a rollback would rewrite it and could park recovery).
+            if e.kind() == ErrorKind::Refused
+                && wrap.as_ref().is_some_and(WrapSwitchGuard::quitting)
+            {
+                self.journals().clear()?;
+                self.discard_checkpoint(&journal.checkpoint);
+                return Err(e);
+            }
             return Err(self.abort_switch(vault, &journal, e));
         }
 
@@ -286,6 +307,7 @@ impl App {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn switch_steps(
         &self,
         vault: &Vault,
@@ -294,6 +316,7 @@ impl App {
         snap: &Snapshot,
         live: &Live,
         outgoing_companion: companion::Companion,
+        wrap: Option<&WrapSwitchGuard<'_>>,
     ) -> Result<()> {
         let native = self.native()?;
         let journals = self.journals();
@@ -309,6 +332,12 @@ impl App {
         }
 
         self.ensure_native_unchanged(live)?;
+        // Commit boundary: a quit is honored only up to here. Once the native
+        // write starts the transaction must finish (or follow the rollback and
+        // recovery rules), so no quit check is added past this point.
+        if let Some(guard) = wrap {
+            guard.check_quit()?;
+        }
         native.write(snap.credential.as_bytes())?;
         self.failpoints.hit("after-native-write")?;
         companion::apply(&self.agy, &snap.companion, Mode::Switch)?;
@@ -492,5 +521,182 @@ impl App {
         if let Err(e) = self.checkpoints().remove(name) {
             tracing::warn!(error = %e.message(), "could not remove checkpoint {name}");
         }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::agy::compatibility::{Compat, parse_version};
+    use crate::agy::credentials::{
+        MemoryBackend, NativeAuth, NativeBackend, RawCredential, parse_credential,
+    };
+    use crate::agy::sessions::SessionScan;
+    use crate::config::Config;
+    use crate::core::failpoint::Failpoints;
+    use crate::paths::{AgyPaths, Dirs, Env};
+    use crate::storage::keyring::MemoryKeyring;
+    use crate::storage::vault_key::{KdfParams, StaticPassphrase};
+    use crate::testing::credential;
+
+    const ALICE: (&str, &str, &str) = ("sub-alice", "alice@example.invalid", "alice");
+    const BOB: (&str, &str, &str) = ("sub-bob", "bob@example.invalid", "bob");
+
+    fn id_of(who: (&str, &str, &str)) -> String {
+        parse_credential(&credential(who.0, who.1, who.2))
+            .expect("credential")
+            .account_id()
+    }
+
+    fn app(root: &std::path::Path, backend: Arc<dyn NativeBackend>) -> App {
+        std::fs::create_dir_all(root.join("agyhome")).expect("agy home");
+        App::new(
+            Dirs::under(root),
+            AgyPaths {
+                home: root.join("agyhome"),
+            },
+            Env::from_pairs([]),
+            Config::default(),
+        )
+        .with_secrets(Arc::new(MemoryKeyring::new()))
+        .with_passphrases(Arc::new(StaticPassphrase("synthetic-passphrase".into())))
+        .with_native(NativeAuth::new(backend, None))
+        .with_kdf(KdfParams::with_cost(8, 1, 1).expect("kdf"))
+        .with_compat(Compat::Supported(
+            parse_version("agy 1.5.9").expect("version"),
+        ))
+        .with_failpoints(Failpoints::none())
+        .with_session_scan(SessionScan::PresenceOnly)
+        .with_lock_timeout(Duration::from_millis(200))
+    }
+
+    /// alice live and active, bob saved.
+    fn seeded(
+        root: &std::path::Path,
+        native: &MemoryBackend,
+        backend: Arc<dyn NativeBackend>,
+    ) -> App {
+        let app = app(root, backend);
+        for who in [BOB, ALICE] {
+            native
+                .write(&credential(who.0, who.1, who.2))
+                .expect("login");
+            app.add(&Default::default()).expect("add");
+        }
+        app
+    }
+
+    fn assert_untouched(app: &App, native: &MemoryBackend, expect: (&str, &str, &str)) {
+        assert!(
+            app.pending_journal().unwrap().is_none(),
+            "journal left behind"
+        );
+        assert!(
+            app.checkpoints().list().unwrap().is_empty(),
+            "checkpoint left behind"
+        );
+        let raw = native.read().unwrap().expect("login");
+        assert_eq!(
+            parse_credential(raw.as_bytes()).unwrap().account_id(),
+            id_of(expect)
+        );
+        assert_eq!(
+            app.load_registry().unwrap().active.as_deref(),
+            Some(id_of(expect).as_str())
+        );
+    }
+
+    #[test]
+    fn quit_before_the_switch_enters_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let native = MemoryBackend::new();
+        let app = seeded(root.path(), &native, Arc::new(native.clone()));
+        let lock = app.lock_login().unwrap();
+        let cancelled = AtomicBool::new(true);
+        let err = app
+            .switch_for_wrap(
+                &lock,
+                "bob",
+                false,
+                WrapSwitchGuard {
+                    expected_live: None,
+                    cancelled: &cancelled,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Refused);
+        assert_untouched(&app, &native, ALICE);
+    }
+
+    /// Raises the wrap cancel flag on the first native read that sees the
+    /// switch journal: deterministically between the journal write and the
+    /// credential write, without timing loops.
+    #[derive(Debug)]
+    struct QuitAfterJournal {
+        inner: MemoryBackend,
+        journal: PathBuf,
+        cancelled: Arc<AtomicBool>,
+        fired: AtomicBool,
+    }
+
+    impl NativeBackend for QuitAfterJournal {
+        fn name(&self) -> &'static str {
+            "quit-after-journal"
+        }
+
+        fn read(&self) -> Result<Option<RawCredential>> {
+            let got = self.inner.read()?;
+            if !self.fired.load(Ordering::SeqCst) && self.journal.exists() {
+                self.fired.store(true, Ordering::SeqCst);
+                self.cancelled.store(true, Ordering::SeqCst);
+            }
+            Ok(got)
+        }
+
+        fn write(&self, raw: &[u8]) -> Result<()> {
+            self.inner.write(raw)
+        }
+
+        fn delete(&self) -> Result<()> {
+            self.inner.delete()
+        }
+    }
+
+    #[test]
+    fn quit_at_the_commit_boundary_aborts_without_writing_the_credential() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(root.path());
+        let native = MemoryBackend::new();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let backend = Arc::new(QuitAfterJournal {
+            inner: native.clone(),
+            journal: dirs.journal_dir().join("pending.json"),
+            cancelled: cancelled.clone(),
+            fired: AtomicBool::new(false),
+        });
+        let app = seeded(root.path(), &native, backend);
+        let lock = app.lock_login().unwrap();
+        let err = app
+            .switch_for_wrap(
+                &lock,
+                "bob",
+                false,
+                WrapSwitchGuard {
+                    expected_live: None,
+                    cancelled: &cancelled,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Refused);
+        assert!(
+            cancelled.load(Ordering::SeqCst),
+            "the quit must land after the journal exists"
+        );
+        assert_untouched(&app, &native, ALICE);
     }
 }

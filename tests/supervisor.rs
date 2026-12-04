@@ -319,6 +319,19 @@ done
             }
         }
 
+        /// Best effort: the wrapper may already be gone (closed PTY slave).
+        fn try_send(&mut self, mut bytes: &[u8]) {
+            let start = Instant::now();
+            while !bytes.is_empty() && start.elapsed() < LIMIT {
+                match self.master.write(bytes) {
+                    Ok(n) => bytes = &bytes[n..],
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(TICK),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                    Err(_) => return,
+                }
+            }
+        }
+
         fn sample(&mut self) {
             let mut buf = [0; 4096];
             for _ in 0..16 {
@@ -760,6 +773,54 @@ while :; do sleep 1; done
             assert_eq!(s.launches().len(), 1);
             s.assert_login(ALICE);
         }
+    }
+
+    #[test]
+    fn quit_after_drain_never_leaves_an_abandoned_switch() {
+        let s = Sandbox::ready(&[BOB, ALICE]);
+        let mut p = s.wrap(&[]);
+        p.until("READY");
+        p.send(SWITCH);
+        p.until("DRAIN");
+        // The switch runs after the drain; the quit races it on purpose. The
+        // assertion is the either-or invariant: finished consistently or
+        // rolled back, never abandoned.
+        p.try_send(QUIT);
+        assert_eq!(p.wait(), 0);
+        assert!(
+            !s.dirs.journal_dir().join("pending.json").exists(),
+            "a pending journal survived the quit"
+        );
+        let live = parse_credential(&fs::read(s.native.token_file()).unwrap())
+            .unwrap()
+            .account_id();
+        assert!(
+            live == id_of(ALICE) || live == id_of(BOB),
+            "unexpected login"
+        );
+        assert_eq!(
+            s.registry_active(),
+            live,
+            "registry disagrees with agy's login"
+        );
+        let launches = s.launches().len();
+        assert!(launches <= 2, "unexpected launches: {launches}");
+        if launches == 2 {
+            assert_eq!(live, id_of(BOB), "a restart requires a completed switch");
+        }
+    }
+
+    #[test]
+    fn quit_queued_behind_a_switch_leaves_no_journal_or_credential_change() {
+        let s = Sandbox::ready(&[BOB, ALICE]);
+        let mut p = s.wrap(&[]);
+        p.until("READY");
+        p.send(b"\x1ds\x1dq");
+        assert_eq!(p.wait(), 0);
+        assert!(!s.dirs.journal_dir().join("pending.json").exists());
+        s.assert_login(ALICE);
+        assert_eq!(s.registry_active(), id_of(ALICE));
+        assert_eq!(s.launches().len(), 1);
     }
 
     #[cfg(target_os = "linux")]
