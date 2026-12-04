@@ -14,7 +14,7 @@ use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::Errno;
 use rustix::process::{
-    Pid, Signal, WaitId, WaitIdOptions, getpgid, getsid, kill_process_group,
+    Pid, Signal, WaitId, WaitIdOptions, getpgid, getsid, kill_process, kill_process_group,
     test_kill_process_group, waitid,
 };
 use rustix::termios::{tcgetpgrp, tcgetwinsize, tcsetwinsize};
@@ -50,7 +50,7 @@ struct OtherForeground {
 
 /// What the caller can vouch for about a process group before trusting an
 /// `EPERM` answer from `kill(2)`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GroupEvidence {
     /// The caller verified this is our group and its leader has exited.
     LeaderExited,
@@ -67,6 +67,27 @@ fn group_is_gone(result: rustix::io::Result<()>, evidence: GroupEvidence) -> boo
         Err(Errno::SRCH) => true,
         Err(Errno::PERM) => evidence == GroupEvidence::LeaderExited,
         _ => false,
+    }
+}
+
+/// Only XNU answers `EPERM` for a group made solely of unreaped zombies, and
+/// only the leader's observed exit makes that answer trustworthy. Linux answers
+/// `EPERM` for a live group of another uid, so it never qualifies.
+fn perm_evidence(leader_exited: bool) -> GroupEvidence {
+    if leader_exited && cfg!(target_os = "macos") {
+        GroupEvidence::LeaderExited
+    } else {
+        GroupEvidence::Unknown
+    }
+}
+
+/// Signal the group led by `pid`. `leader_exited` is `waitid(WNOWAIT)`
+/// evidence, so `EPERM` only counts as gone under `perm_evidence`.
+fn signal_process_group(pid: Pid, signal: Signal, leader_exited: bool) -> Result<()> {
+    match kill_process_group(pid, signal) {
+        Ok(()) => Ok(()),
+        Err(errno) if group_is_gone(Err(errno), perm_evidence(leader_exited)) => Ok(()),
+        Err(e) => Err(Error::io("stopping supervised process group", e.into())),
     }
 }
 
@@ -150,16 +171,19 @@ impl ChildSession {
         }
         let mut child = pty.slave.spawn_command(cmd).map_err(pty_error)?;
         drop(pty.master);
-        // A quit that raced the spawn must not leave an unsupervised child.
-        if term.quitting() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Ok(None);
-        }
         let Some(pid) = child.process_id().and_then(|id| Pid::from_raw(id as i32)) else {
             let _ = child.kill();
+            let reaped = reap_until(&mut *child, KILL_WAIT)?;
+            if term.quitting() && reaped {
+                return Ok(None);
+            }
             return Err(Error::backend("could not identify the supervised child"));
         };
+        // A quit that raced the spawn must not leave an unsupervised child.
+        if term.quitting() {
+            stop_spawned(&mut *child, pid)?;
+            return Ok(None);
+        }
         if !owned_session(pid) {
             let _ = child.kill();
             let _ = child.try_wait();
@@ -289,15 +313,8 @@ impl ChildSession {
 
     fn signal_group(&mut self, signal: Signal) -> Result<()> {
         // ECHILD means the PID is no longer pinned. Never signal it then.
-        self.exited()?;
-        match kill_process_group(self.pid, signal) {
-            Ok(()) => {}
-            // The group was verified ours at spawn, so `EPERM` here is XNU's
-            // answer for a group made only of unreaped zombies: the leader
-            // is unreaped, hence exited.
-            Err(errno) if group_is_gone(Err(errno), GroupEvidence::LeaderExited) => {}
-            Err(e) => return Err(Error::io("stopping supervised process group", e.into())),
-        }
+        let leader_exited = self.exited()?;
+        signal_process_group(self.pid, signal, leader_exited)?;
         if signal == Signal::KILL {
             self.group_signalled = true;
         }
@@ -311,6 +328,66 @@ impl Drop for ChildSession {
             let _ = self.stop_group();
         }
         self.relay.done.store(true, SeqCst);
+    }
+}
+
+/// Bounded teardown for a child whose spawn raced a quit. `setsid` runs in
+/// the child after the fork, so wait briefly for it to lead its own group and
+/// never address the parent's group. Reaps with `try_wait` only.
+fn stop_spawned(child: &mut (dyn Child + Send + Sync), pid: Pid) -> Result<()> {
+    let leader = wait_group_leader(pid);
+    let mut leader_exited = observe_exit(pid) == Ok(true);
+    for (signal, wait) in [(Signal::TERM, TERM_WAIT), (Signal::KILL, KILL_WAIT)] {
+        if leader {
+            signal_process_group(pid, signal, leader_exited)?;
+        } else if !leader_exited {
+            // Not a group leader yet: only the child itself is safe to signal.
+            let _ = kill_process(pid, signal);
+        }
+        let start = Instant::now();
+        loop {
+            leader_exited = observe_exit(pid) == Ok(true);
+            let group_gone = !leader
+                || group_is_gone(test_kill_process_group(pid), perm_evidence(leader_exited));
+            if leader_exited && group_gone {
+                return if reap_until(child, KILL_WAIT)? {
+                    Ok(())
+                } else {
+                    Err(Error::refused("could not reap the spawned agy"))
+                };
+            }
+            if start.elapsed() >= wait {
+                break;
+            }
+            thread::sleep(TICK);
+        }
+    }
+    Err(Error::refused("could not confirm the spawned agy exited"))
+}
+
+fn wait_group_leader(pid: Pid) -> bool {
+    let start = Instant::now();
+    loop {
+        if getpgid(Some(pid)) == Ok(pid) {
+            return true;
+        }
+        if observe_exit(pid) == Ok(true) || start.elapsed() >= SESSION_WAIT {
+            return false;
+        }
+        thread::sleep(TICK);
+    }
+}
+
+fn reap_until(child: &mut (dyn Child + Send + Sync), wait: Duration) -> Result<bool> {
+    let start = Instant::now();
+    loop {
+        if child.try_wait().map_err(pty_error)?.is_some() {
+            return Ok(true);
+        }
+        if start.elapsed() >= wait {
+            return Ok(false);
+        }
+        thread::sleep(TICK);
     }
 }
 
@@ -446,8 +523,23 @@ fn resize_master(master: &File, tty: &File, done: &AtomicBool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{GroupEvidence, group_is_gone};
+    use super::{GroupEvidence, group_is_gone, perm_evidence};
     use rustix::io::Errno;
+
+    #[test]
+    fn a_live_leader_never_justifies_tolerating_eperm() {
+        assert_eq!(perm_evidence(false), GroupEvidence::Unknown);
+    }
+
+    #[test]
+    fn only_macos_with_an_exited_leader_tolerates_eperm() {
+        let evidence = perm_evidence(true);
+        if cfg!(target_os = "macos") {
+            assert_eq!(evidence, GroupEvidence::LeaderExited);
+        } else {
+            assert_eq!(evidence, GroupEvidence::Unknown);
+        }
+    }
 
     #[test]
     fn perm_counts_as_gone_only_after_the_leader_exited() {

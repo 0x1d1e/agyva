@@ -720,6 +720,23 @@ while :; do sleep 1; done
     }
 
     #[test]
+    fn quit_immediately_after_launch_leaves_no_child_behind() {
+        let s = Sandbox::ready(&[ALICE]);
+        let mut p = s.wrap(&[]);
+        p.try_send(QUIT);
+        assert_eq!(p.wait(), 0);
+        // The race decides whether agy was launched at all; if it was, its
+        // process group must be gone before the wrapper exits.
+        if let Some(pid) = fs::read_to_string(s.path("interactive-pid"))
+            .ok()
+            .and_then(|pid| pid.trim().parse().ok())
+            .and_then(Pid::from_raw)
+        {
+            assert_stopped(pid);
+        }
+    }
+
+    #[test]
     fn quit_wins_over_queued_switch_and_blocked_pty_input_and_output() {
         for flood_output in [false, true] {
             let s = Sandbox::ready(&[BOB, ALICE]);
