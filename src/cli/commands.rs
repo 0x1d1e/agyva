@@ -337,6 +337,7 @@ fn dispatch(app: &App, command: Command, io: &mut Io<'_>, st: Style, quiet: bool
             };
             return super::auto_cmd::auto_cmd(app, io, family, a.once, a.json);
         }
+        Command::Wrap(a) => return super::wrap_cmd::wrap_cmd(app, &a),
         Command::Models(a) => {
             let report = app.models_report(a.refresh, chrono::Utc::now())?;
             if a.json {
