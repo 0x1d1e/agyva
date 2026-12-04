@@ -36,6 +36,7 @@ pub mod route_apply;
 pub mod route_config;
 pub mod selector;
 pub mod status;
+pub mod supervisor;
 pub mod suspended;
 pub mod switch;
 pub mod transfer;

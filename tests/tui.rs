@@ -1629,9 +1629,9 @@ fn diagnostics_renders_all_seven_cards_and_tag_badges() {
         hint: None,
     });
 
-    let mut s = state(Some(d), (110, 44));
+    let mut s = state(Some(d), (110, 56));
     s.view = View::Diagnostics;
-    let out = text(&s, 110, 44);
+    let out = text(&s, 110, 56);
     for want in [
         "agyva:",
         "agy:",

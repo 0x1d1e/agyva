@@ -50,6 +50,8 @@ pub struct App {
     pub(crate) failpoints: Failpoints,
     pub(crate) kdf: Option<KdfParams>,
     pub(crate) compat_override: Option<Compat>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    wrap_compat: OnceCell<Compat>,
     pub(crate) allow_untested: bool,
     had_env_passphrase: bool,
     pub(crate) lock_timeout: Duration,
@@ -111,6 +113,8 @@ impl App {
             transport_override: None,
             session_scan: crate::agy::sessions::SessionScan::default(),
             compat_override: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            wrap_compat: OnceCell::new(),
             native_override: None,
             native: OnceCell::new(),
             vault: OnceCell::new(),
@@ -261,9 +265,18 @@ impl App {
     }
 
     pub fn compat(&self) -> Compat {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(compat) = self.wrap_compat.get() {
+            return compat.clone();
+        }
         self.compat_override
             .clone()
             .unwrap_or_else(|| discovery::detect_compat(&self.env))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn cache_wrap_compat(&self, compat: Compat) {
+        let _ = self.wrap_compat.set(compat);
     }
 
     pub(crate) fn require_compat(&self) -> Result<()> {
@@ -366,6 +379,56 @@ impl App {
             _state: state,
             _refresh: refresh,
         })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn lock_wrap_refresh(&self, cancelled: impl Fn() -> bool) -> Result<StateLock> {
+        StateLock::acquire_until(
+            &self.dirs.refresh_lock_file(),
+            self.refresh_wait.min(Duration::from_secs(2)),
+            cancelled,
+        )
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn finish_wrap_login_lock(
+        &self,
+        refresh: StateLock,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<LoginLock> {
+        let state = StateLock::acquire_until(
+            &self.dirs.lock_file(),
+            self.lock_timeout.min(Duration::from_secs(2)),
+            &cancelled,
+        )?;
+        if cancelled() {
+            return Err(Error::refused("login lock cancelled"));
+        }
+        self.reconcile_import()?;
+        Ok(LoginLock {
+            _state: state,
+            _refresh: refresh,
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn for_wrap_quota(&self) -> Self {
+        let mut app = Self::new(
+            self.dirs.clone(),
+            self.agy.clone(),
+            self.env.clone(),
+            self.config.clone(),
+        );
+        app.secrets = self.secrets.clone();
+        app.native_override = self.native_override.as_ref().or(self.native.get()).cloned();
+        app.provider_override = self.provider_override.clone();
+        app.compat_override = self
+            .wrap_compat
+            .get()
+            .or(self.compat_override.as_ref())
+            .cloned();
+        app.allow_untested = self.allow_untested;
+        app
     }
 
     /// Mutating commands call this *under the lock*: refuse while an

@@ -21,6 +21,14 @@ pub struct StateLock {
 
 impl StateLock {
     pub fn acquire(path: &Path, timeout: Duration) -> Result<Self> {
+        Self::acquire_until(path, timeout, || false)
+    }
+
+    pub(crate) fn acquire_until(
+        path: &Path,
+        timeout: Duration,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self> {
         if let Some(dir) = path.parent() {
             fsutil::create_private_dir(dir)
                 .map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
@@ -37,6 +45,9 @@ impl StateLock {
             .map_err(|e| Error::io(format!("opening {}", path.display()), e))?;
         let start = Instant::now();
         loop {
+            if cancelled() {
+                return Err(Error::refused("lock wait cancelled"));
+            }
             match FileExt::try_lock(&file) {
                 Ok(()) => break,
                 Err(TryLockError::WouldBlock) => {}
@@ -44,10 +55,11 @@ impl StateLock {
                     return Err(Error::io(format!("locking {}", path.display()), e));
                 }
             }
-            if start.elapsed() >= timeout {
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
                 return Err(Self::busy_error(&mut file));
             }
-            sleep(Duration::from_millis(50));
+            sleep(Duration::from_millis(50).min(remaining));
         }
         // Informational only: the holder's pid, for the error message above.
         let _ = file.set_len(0);

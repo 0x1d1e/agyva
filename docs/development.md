@@ -60,6 +60,7 @@ Tests must never touch the real OS keyring, `$HOME`, `~/.gemini`, or the real `a
 | `tests/profiles.rs` | Local `.agyva.toml` discovery (`.git` stop, depth cap), global `profiles.toml`, secret-env refusal. |
 | `tests/quota_history.rs` | Bounded quota history sampling, reset-segment isolation, burn-rate and ETA calculation. |
 | `tests/usage.rs`, `tests/e2e_usage.rs`, `tests/watch.rs` | Quota parsing, refresh throttles, health states, CLI `usage`/`health`/`watch` with fake `agy`. |
+| `tests/supervisor.rs` | CLI and PTY lifecycle tests for `agyva wrap` (21 tests). |
 | `tests/tui.rs`, `tests/pty_smoke.rs` | TUI state machine, Ratatui `TestBackend` rendering, PTY smoke test (`tmux`). |
 | `tests/e2e.rs`, `tests/cli_v013.rs` | Sandboxed CLI E2E: core switch/recover/exit codes (`e2e.rs`) and v0.1.3 endpoints/bridge/env/exec/profiles/statusline/checkpoints/route/doctor-fix/completions (`cli_v013.rs`). |
 | `tests/transfer.rs` | Export/import roundtrip, deduplication, conflicts, import failpoints/recovery. |

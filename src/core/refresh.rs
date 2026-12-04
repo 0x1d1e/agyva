@@ -170,6 +170,67 @@ impl App {
             })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn require_wrap_identity(&self, expected: &str) -> Result<()> {
+        if self.live_account_id().as_deref() == Ok(expected)
+            && self.load_registry()?.active.as_deref() == Some(expected)
+        {
+            return Ok(());
+        }
+        Err(crate::core::error::Error::new(
+            ErrorKind::ConcurrentChange,
+            "the live login or active account no longer matches the account at launch",
+        ))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn read_wrap_quota(
+        &self,
+        _refresh: &StateLock,
+        expected: &str,
+        now: DateTime<Utc>,
+        cancelled: &std::sync::atomic::AtomicBool,
+        force: bool,
+    ) -> Result<Vec<ModelQuota>> {
+        use crate::core::error::Error;
+        use std::sync::atomic::Ordering;
+
+        self.require_wrap_identity(expected)?;
+        if self.pending_journal()?.is_some() {
+            return Err(Error::recovery_required(
+                "an interrupted switch awaits `agyva recover`",
+            ));
+        }
+        let provider = self.quota_provider();
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(Error::refused("quota check cancelled"));
+        }
+        let reading = provider.fetch_until(now, cancelled);
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(Error::refused("quota check cancelled"));
+        }
+        self.require_wrap_identity(expected)?;
+        match reading {
+            Reading::NoProvider(u) => Err(Error::backend(u.detail)),
+            Reading::Ran(r) => {
+                let ids: Vec<String> = self
+                    .load_registry()?
+                    .accounts
+                    .iter()
+                    .map(|a| a.id.clone())
+                    .collect();
+                let recorded = self.record_quota_observation(expected, now, &r, &ids, force);
+                match recorded.groups {
+                    Some(groups) => Ok(groups),
+                    None => Err(Error::backend(recorded.failure.map_or_else(
+                        || "agy gave no usable quota".to_owned(),
+                        |u| u.detail,
+                    ))),
+                }
+            }
+        }
+    }
+
     pub fn refresh_active(&self, force: bool) -> Result<RefreshOutcome> {
         self.refresh_active_at(force, Utc::now())
     }
@@ -268,6 +329,34 @@ impl App {
             ));
         }
 
+        let ids: Vec<String> = reg.accounts.iter().map(|a| a.id.clone()).collect();
+        let recorded = self.record_quota_observation(&active, now, &ran, &ids, force);
+        let live = Some(LiveReading {
+            health: recorded.health,
+            groups: recorded.groups,
+        });
+        let status = match recorded.failure {
+            None => RefreshStatus::Refreshed,
+            Some(u) => RefreshStatus::Failed(u),
+        };
+        Ok(RefreshOutcome {
+            account_id: id,
+            status,
+            live,
+        })
+    }
+
+    /// Record one completed agy run: health, suspension markers, the models
+    /// prune, the quota cache and (on success) the quota history. The caller
+    /// owns the refresh lock; this helper only takes the cache/history locks.
+    fn record_quota_observation(
+        &self,
+        active: &str,
+        now: DateTime<Utc>,
+        ran: &Ran,
+        ids: &[String],
+        force: bool,
+    ) -> Recorded {
         let class = classify(&ran.signals, ran.groups.as_deref().ok());
         let fresh = HealthRecord {
             state: class.state,
@@ -275,14 +364,15 @@ impl App {
             observed_at: Some(now),
             source: HealthSource::AgyUsageCommand,
         };
+        let markers = self.suspended_markers();
         if class.state == AccountHealth::TermsSuspended {
-            if let Err(e) = markers.mark(&active, now) {
+            if let Err(e) = markers.mark(active, now) {
                 tracing::warn!("could not record the suspension: {}", e.message());
             }
         } else if force && ran.groups.is_ok() {
             // Only an explicit forced refresh that actually got quota may
             // clear the marker.
-            if let Err(e) = markers.clear(&active) {
+            if let Err(e) = markers.clear(active) {
                 tracing::warn!("could not clear the suspension marker: {}", e.message());
             }
         }
@@ -290,20 +380,19 @@ impl App {
             .groups
             .as_ref()
             .err()
-            .map(|note| unavailable_for(&class, &ran, note));
+            .map(|note| unavailable_for(&class, ran, note));
         let groups = ran.groups.clone().ok();
         let mut effective = fresh.clone();
-        let ids: Vec<String> = reg.accounts.iter().map(|a| a.id.clone()).collect();
         // The catalog cache is pruned in the same breath as quota: a removed
         // account's observation is dead weight and must not linger forever
         // in cache/models.json. Best effort — a failure here must not turn a
         // successful quota refresh into an error.
-        if let Err(e) = self.models_cache().retain(&ids) {
+        if let Err(e) = self.models_cache().retain(ids) {
             tracing::warn!("could not prune the models cache: {}", e.message());
         }
-        let write = cache.update(|f| {
+        let write = self.quota_cache().update(|f| {
             f.accounts.retain(|k, _| ids.contains(k));
-            let e = f.accounts.entry(active.clone()).or_default();
+            let e = f.accounts.entry(active.to_owned()).or_default();
             e.last_attempt = Some(now);
             match (&groups, &failure) {
                 (Some(g), _) => {
@@ -333,24 +422,23 @@ impl App {
         }
         if failure.is_none()
             && let Some(g) = &groups
-            && let Err(e) = self.quota_history().record_refreshed(&active, g, now, &ids)
+            && let Err(e) = self.quota_history().record_refreshed(active, g, now, ids)
         {
             tracing::warn!("could not update the quota history: {}", e.message());
         }
-        let live = Some(LiveReading {
+        Recorded {
             health: effective,
-            groups: groups.clone(),
-        });
-        let status = match failure {
-            None => RefreshStatus::Refreshed,
-            Some(u) => RefreshStatus::Failed(u),
-        };
-        Ok(RefreshOutcome {
-            account_id: id,
-            status,
-            live,
-        })
+            groups,
+            failure,
+        }
     }
+}
+
+/// The effective result of recording one observation.
+struct Recorded {
+    health: HealthRecord,
+    groups: Option<Vec<ModelQuota>>,
+    failure: Option<Unavailable>,
 }
 
 fn differs() -> Unavailable {

@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+
+- `agyva wrap` supervises interactive `agy` sessions on Linux and macOS. Press `Ctrl+]` then `s` to confirm rotation and start a fresh session, or `Ctrl+]` then `q` to quit. Optional `--model` checks quota before and after draining, and credential changes require verified login and terminal teardown.
+
 ## [0.1.4] - 2026-11-26
 
 ### Security
