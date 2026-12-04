@@ -313,7 +313,7 @@ impl Supervisor<'_> {
             {
                 last_poll = Instant::now();
                 confirming = std::mem::take(&mut confirm_requested);
-                poll = Some(self.check_quota(id, false)?);
+                poll = Some(self.check_quota(id, false, confirming)?);
             }
             thread::sleep(TICK);
         };
@@ -389,12 +389,17 @@ impl Supervisor<'_> {
             .decide_model_auto(family, groups, Some(id), Utc::now())
     }
 
-    fn check_quota(&self, id: &str, reserve_lock: bool) -> Result<Worker<QuotaSample>> {
+    fn check_quota(
+        &self,
+        id: &str,
+        reserve_lock: bool,
+        force: bool,
+    ) -> Result<Worker<QuotaSample>> {
         let quota_app = self.app.for_wrap_quota();
         let id = id.to_owned();
         Worker::start(move |cancelled| {
             let lock = quota_app.lock_wrap_refresh(|| cancelled.load(SeqCst))?;
-            let groups = quota_app.read_wrap_quota(&lock, &id, Utc::now(), cancelled);
+            let groups = quota_app.read_wrap_quota(&lock, &id, Utc::now(), cancelled, force);
             Ok(QuotaSample {
                 lock: reserve_lock.then_some(lock),
                 groups,
@@ -412,7 +417,7 @@ impl Supervisor<'_> {
                 groups: Ok(Vec::new()),
             }));
         }
-        self.check_quota(id, true)?.wait(self.term)
+        self.check_quota(id, true, false)?.wait(self.term)
     }
 
     fn confirm_target(&self, rotation: &Rotation, groups: Result<Vec<ModelQuota>>) -> Result<bool> {

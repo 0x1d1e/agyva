@@ -190,6 +190,7 @@ impl App {
         expected: &str,
         now: DateTime<Utc>,
         cancelled: &std::sync::atomic::AtomicBool,
+        force: bool,
     ) -> Result<Vec<ModelQuota>> {
         use crate::core::error::Error;
         use std::sync::atomic::Ordering;
@@ -218,7 +219,7 @@ impl App {
                     .iter()
                     .map(|a| a.id.clone())
                     .collect();
-                let recorded = self.record_quota_observation(expected, now, &r, &ids, false);
+                let recorded = self.record_quota_observation(expected, now, &r, &ids, force);
                 match recorded.groups {
                     Some(groups) => Ok(groups),
                     None => Err(Error::backend(recorded.failure.map_or_else(

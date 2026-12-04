@@ -258,6 +258,17 @@ done
                 .unwrap();
         }
 
+        fn is_suspended(&self, who: Identity) -> bool {
+            let app = App::new(
+                self.dirs.clone(),
+                self.native.clone(),
+                Env::default(),
+                Config::default(),
+            )
+            .with_session_scan(SessionScan::PresenceOnly);
+            app.suspended_markers().get(&id_of(who)).is_some()
+        }
+
         fn wrap(&self, args: &[&str]) -> Pty {
             let mut command = self.command();
             command.arg("wrap").args(args);
@@ -528,14 +539,41 @@ done
             "the pause must be noted exactly once"
         );
 
-        // Ctrl+] then s still checks exactly once; a healthy sample keeps the
-        // session so no restart poll follows.
+        // Ctrl+] then s forces one check; a healthy sample clears the marker,
+        // so background polling resumes instead of staying paused.
         s.put("quota.json", common::fake_agy::usage_json(0.9, 0.9));
         p.send(SWITCH);
         wait_usage(&s, 1);
         p.until("remaining is 90.0%; not switching");
-        thread::sleep(Duration::from_millis(1_200));
-        assert_eq!(usage_calls(&s), 1, "confirmation must poll exactly once");
+        wait_usage(&s, 2);
+        p.send(QUIT);
+        assert_eq!(p.wait(), 0);
+    }
+
+    #[test]
+    fn forced_confirmation_clears_the_suspension_and_resumes_polling() {
+        let s = Sandbox::ready(&[BOB, ALICE]);
+        s.suspend(ALICE);
+        s.put("quota.json", common::fake_agy::usage_json(0.9, 0.9));
+        let mut p = s.wrap(&["--model", "gemini", "--poll-secs", "1"]);
+        p.expect("READY");
+        p.expect("polling paused");
+        assert_eq!(usage_calls(&s), 0, "a suspended account is not polled");
+        assert!(s.is_suspended(ALICE), "the marker was seeded");
+
+        // Ctrl+] then s must force the check, clear the marker on healthy
+        // quota, and let the background poll run again.
+        p.send(SWITCH);
+        wait_usage(&s, 1);
+        let start = Instant::now();
+        while s.is_suspended(ALICE) {
+            assert!(
+                start.elapsed() < LIMIT,
+                "the suspension marker survived the forced poll"
+            );
+            thread::sleep(TICK);
+        }
+        wait_usage(&s, 2);
         p.send(QUIT);
         assert_eq!(p.wait(), 0);
     }
@@ -790,20 +828,29 @@ while :; do sleep 1; done
     }
 
     #[test]
-    fn quit_immediately_after_launch_leaves_no_child_behind() {
+    fn quit_after_launch_before_ready_leaves_no_child_behind() {
         let s = Sandbox::ready(&[ALICE]);
+        // Hold READY until the test releases it, so the quit lands after the
+        // launch is observable but while the wrapper is still starting up.
+        fs::write(
+            &s.bin,
+            r#"#!/bin/sh
+set -eu
+cd "$WRAP_TEST_ROOT"
+if [ "${1:-}" = --version ]; then printf 'agy 1.5.9\n'; exit 0; fi
+printf '%s\n' "$$" > interactive-pid
+while [ ! -f allow-ready ]; do sleep 1; done
+printf 'READY\n'
+while :; do sleep 1; done
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&s.bin, fs::Permissions::from_mode(0o755)).unwrap();
         let mut p = s.wrap(&[]);
-        p.try_send(QUIT);
+        let child = wait_pid(&s.path("interactive-pid"));
+        p.send(QUIT);
         assert_eq!(p.wait(), 0);
-        // The race decides whether agy was launched at all; if it was, its
-        // process group must be gone before the wrapper exits.
-        if let Some(pid) = fs::read_to_string(s.path("interactive-pid"))
-            .ok()
-            .and_then(|pid| pid.trim().parse().ok())
-            .and_then(Pid::from_raw)
-        {
-            assert_stopped(pid);
-        }
+        assert_stopped(child);
     }
 
     #[test]

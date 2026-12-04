@@ -335,26 +335,47 @@ impl Drop for ChildSession {
 /// the child after the fork, so wait briefly for it to lead its own group and
 /// never address the parent's group. Reaps with `try_wait` only.
 fn stop_spawned(child: &mut (dyn Child + Send + Sync), pid: Pid) -> Result<()> {
-    let leader = wait_group_leader(pid);
+    let mut leader = wait_group_leader(pid);
     let mut leader_exited = observe_exit(pid) == Ok(true);
+    let mut reaped = false;
     for (signal, wait) in [(Signal::TERM, TERM_WAIT), (Signal::KILL, KILL_WAIT)] {
-        if leader {
-            signal_process_group(pid, signal, leader_exited)?;
-        } else if !leader_exited {
-            // Not a group leader yet: only the child itself is safe to signal.
-            let _ = kill_process(pid, signal);
-        }
+        let mut group_signalled = false;
+        let mut child_signalled = false;
         let start = Instant::now();
         loop {
-            leader_exited = observe_exit(pid) == Ok(true);
-            let group_gone = !leader
-                || group_is_gone(test_kill_process_group(pid), perm_evidence(leader_exited));
-            if leader_exited && group_gone {
-                return if reap_until(child, KILL_WAIT)? {
-                    Ok(())
-                } else {
-                    Err(Error::refused("could not reap the spawned agy"))
-                };
+            // `setsid` can land after the initial probe, so re-read leadership
+            // before deciding whether the group or only the child is safe.
+            leader |= getpgid(Some(pid)) == Ok(pid);
+            if let Ok(exited) = observe_exit(pid) {
+                leader_exited = exited;
+            }
+            if leader {
+                if !group_signalled {
+                    signal_process_group(pid, signal, leader_exited)?;
+                    group_signalled = true;
+                }
+            } else if !leader_exited && !child_signalled {
+                // Not a group leader yet: only the child itself is safe to signal.
+                let _ = kill_process(pid, signal);
+                child_signalled = true;
+            }
+            if leader_exited && !reaped {
+                // Reaping releases the zombie that would otherwise pin the
+                // group ID, so the group test below sees real survivors.
+                reaped = reap_until(child, KILL_WAIT)?;
+                if !reaped {
+                    return Err(Error::refused("could not reap the spawned agy"));
+                }
+            }
+            let group_gone = if leader {
+                group_is_gone(test_kill_process_group(pid), perm_evidence(leader_exited))
+            } else {
+                // Never a leader: there is no group of ours to leak, and the
+                // child's own exit is the only remaining evidence.
+                leader_exited
+            };
+            if reaped && group_gone {
+                return Ok(());
             }
             if start.elapsed() >= wait {
                 break;
