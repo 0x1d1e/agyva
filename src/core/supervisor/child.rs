@@ -48,16 +48,32 @@ struct OtherForeground {
     overflow: bool,
 }
 
+/// What the caller can vouch for about a process group before trusting an
+/// `EPERM` answer from `kill(2)`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupEvidence {
+    /// The caller verified this is our group and its leader has exited.
+    LeaderExited,
+    /// Per-member state is unknown, so `EPERM` may mean a live foreign group.
+    Unknown,
+}
+
 /// XNU skips zombie members and answers `EPERM` when a group has no live
-/// member left, so `SRCH` is not the only "gone" answer.
-fn group_is_gone(result: rustix::io::Result<()>) -> bool {
-    matches!(result, Err(Errno::SRCH | Errno::PERM))
+/// member left, so `SRCH` is not the only "gone" answer. A live group owned
+/// by another uid answers `EPERM` too, so that answer only counts as gone
+/// with evidence that the leader has exited.
+fn group_is_gone(result: rustix::io::Result<()>, evidence: GroupEvidence) -> bool {
+    match result {
+        Err(Errno::SRCH) => true,
+        Err(Errno::PERM) => evidence == GroupEvidence::LeaderExited,
+        _ => false,
+    }
 }
 
 impl OtherForeground {
     fn remember(&mut self, group: Pid) {
         self.groups
-            .retain(|&pid| !group_is_gone(test_kill_process_group(pid)));
+            .retain(|&pid| !group_is_gone(test_kill_process_group(pid), GroupEvidence::Unknown));
         if self.groups.contains(&group) {
             return;
         }
@@ -70,10 +86,9 @@ impl OtherForeground {
 
     fn could_be_alive(&self) -> bool {
         self.overflow
-            || self
-                .groups
-                .iter()
-                .any(|&group| !group_is_gone(test_kill_process_group(group)))
+            || self.groups.iter().any(|&group| {
+                !group_is_gone(test_kill_process_group(group), GroupEvidence::Unknown)
+            })
     }
 }
 
@@ -270,9 +285,11 @@ impl ChildSession {
         // ECHILD means the PID is no longer pinned. Never signal it then.
         self.exited()?;
         match kill_process_group(self.pid, signal) {
-            // A group made only of unreaped zombies answers `EPERM` on macOS.
             Ok(()) => {}
-            Err(errno) if group_is_gone(Err(errno)) => {}
+            // The group was verified ours at spawn, so `EPERM` here is XNU's
+            // answer for a group made only of unreaped zombies: the leader
+            // is unreaped, hence exited.
+            Err(errno) if group_is_gone(Err(errno), GroupEvidence::LeaderExited) => {}
             Err(e) => return Err(Error::io("stopping supervised process group", e.into())),
         }
         if signal == Signal::KILL {
@@ -423,14 +440,23 @@ fn resize_master(master: &File, tty: &File, done: &AtomicBool) {
 
 #[cfg(test)]
 mod tests {
-    use super::group_is_gone;
+    use super::{GroupEvidence, group_is_gone};
     use rustix::io::Errno;
 
     #[test]
-    fn zombie_only_group_counts_as_gone() {
-        assert!(group_is_gone(Err(Errno::SRCH)));
-        assert!(group_is_gone(Err(Errno::PERM)));
-        assert!(!group_is_gone(Err(Errno::INVAL)));
-        assert!(!group_is_gone(Ok(())));
+    fn perm_counts_as_gone_only_after_the_leader_exited() {
+        assert!(group_is_gone(Err(Errno::PERM), GroupEvidence::LeaderExited));
+        assert!(!group_is_gone(Err(Errno::PERM), GroupEvidence::Unknown));
+    }
+
+    #[test]
+    fn srch_is_gone_and_other_answers_are_not() {
+        assert!(group_is_gone(Err(Errno::SRCH), GroupEvidence::Unknown));
+        assert!(group_is_gone(Err(Errno::SRCH), GroupEvidence::LeaderExited));
+        assert!(!group_is_gone(
+            Err(Errno::INVAL),
+            GroupEvidence::LeaderExited
+        ));
+        assert!(!group_is_gone(Ok(()), GroupEvidence::LeaderExited));
     }
 }

@@ -51,6 +51,7 @@ impl Drop for Nonblocking {
 pub(super) struct Input {
     active: bool,
     bytes: VecDeque<u8>,
+    dropped: usize,
 }
 
 impl Input {
@@ -62,8 +63,16 @@ impl Input {
     fn push(&mut self, bytes: &[u8]) {
         if self.active {
             let room = INPUT_CAPACITY - self.bytes.len();
-            self.bytes.extend(&bytes[..bytes.len().min(room)]);
+            let kept = bytes.len().min(room);
+            self.bytes.extend(&bytes[..kept]);
+            self.dropped += bytes.len() - kept;
         }
+    }
+
+    /// Returns the bytes dropped since the last call, so an overflow episode
+    /// is reported once.
+    fn take_dropped(&mut self) -> usize {
+        std::mem::take(&mut self.dropped)
     }
 
     pub(super) fn take(&mut self, buffer: &mut Vec<u8>) {
@@ -168,7 +177,8 @@ impl Terminal {
         let workers = vec![
             {
                 let (quit, switch, input) = (quit.clone(), switch.clone(), input.clone());
-                thread::spawn(move || read_keyboard(input_file, &quit, &switch, &input))
+                let messages = messages.clone();
+                thread::spawn(move || read_keyboard(input_file, &quit, &switch, &input, &messages))
             },
             {
                 let stop = shutdown.clone();
@@ -202,9 +212,7 @@ impl Terminal {
     }
 
     pub(super) fn status(&self, text: &str) {
-        let _ = self
-            .messages
-            .try_send(format!("\r\n[agyva wrap] {text}\r\n").into_bytes());
+        send_status(&self.messages, text);
     }
 }
 
@@ -220,7 +228,13 @@ impl Drop for Terminal {
     }
 }
 
-fn read_keyboard(mut tty: File, quit: &AtomicBool, switch: &AtomicBool, input: &Mutex<Input>) {
+fn read_keyboard(
+    mut tty: File,
+    quit: &AtomicBool,
+    switch: &AtomicBool,
+    input: &Mutex<Input>,
+    messages: &SyncSender<Vec<u8>>,
+) {
     let mut escaped = false;
     let mut buf = [0; 4096];
     while !quit.load(SeqCst) {
@@ -259,13 +273,27 @@ fn read_keyboard(mut tty: File, quit: &AtomicBool, switch: &AtomicBool, input: &
                     passthrough.push(byte);
                 }
             }
-            input.lock().unwrap().push(&passthrough);
+            let dropped = {
+                let mut input = input.lock().unwrap();
+                input.push(&passthrough);
+                input.take_dropped()
+            };
+            if dropped > 0 {
+                send_status(
+                    messages,
+                    &format!("input buffer overflow: {dropped} bytes dropped"),
+                );
+            }
         }
         if requested {
             switch.store(true, SeqCst);
         }
         thread::sleep(TICK);
     }
+}
+
+fn send_status(messages: &SyncSender<Vec<u8>>, text: &str) {
+    let _ = messages.try_send(format!("\r\n[agyva wrap] {text}\r\n").into_bytes());
 }
 
 fn write_output(mut file: File, rx: &Receiver<Vec<u8>>, stop: &AtomicBool) {
@@ -287,5 +315,27 @@ fn write_output(mut file: File, rx: &Receiver<Vec<u8>>, stop: &AtomicBool) {
                 Err(_) => return,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{INPUT_CAPACITY, Input};
+
+    #[test]
+    fn input_keeps_bytes_below_capacity_and_reports_drops_once() {
+        let mut input = Input::default();
+        input.accept(true);
+
+        input.push(&[1; 1024]);
+        let mut kept = Vec::new();
+        input.take(&mut kept);
+        assert_eq!(kept, vec![1; 1024]);
+        assert_eq!(input.take_dropped(), 0);
+
+        input.push(&[2; INPUT_CAPACITY]);
+        input.push(&[3; 512]);
+        assert_eq!(input.take_dropped(), 512);
+        assert_eq!(input.take_dropped(), 0);
     }
 }
