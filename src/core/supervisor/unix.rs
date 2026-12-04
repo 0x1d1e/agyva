@@ -186,7 +186,7 @@ impl Supervisor<'_> {
         if drain {
             self.term.status("draining agy before switching accounts");
         }
-        let code = child.close(
+        let closed = child.close(
             self.term,
             if drain {
                 self.cfg.drain_timeout
@@ -198,8 +198,8 @@ impl Supervisor<'_> {
             return Ok(SessionEnd::Exit(exit::OK));
         }
         Ok(match requested? {
-            Some(rotation) => SessionEnd::Rotate(rotation),
-            None => SessionEnd::Exit(code),
+            Some(rotation) if closed.drain_started => SessionEnd::Rotate(rotation),
+            _ => SessionEnd::Exit(closed.code),
         })
     }
 
@@ -223,17 +223,16 @@ impl Supervisor<'_> {
                     (None, _) => self.term.status(
                         "switch disabled for this session because its login could not be verified",
                     ),
-                    (Some(id), None) => {
-                        let target = self.manual_confirmation(id);
-                        if let Some(target_id) =
-                            self.check_before_drain(target, &mut expected, true)?
-                        {
+                    (Some(id), None) => match self.manual_confirmation(id) {
+                        Ok(Some(target_id)) => {
                             break expected.take().map(|expected| Rotation {
                                 expected,
                                 target_id,
                             });
                         }
-                    }
+                        Ok(None) => {}
+                        Err(error) => self.report_precheck_failure(error, &mut expected, true),
+                    },
                     (Some(_), Some(_)) if !confirming => {
                         confirm_requested = true;
                         if let Some(poll) = &poll {
@@ -277,7 +276,7 @@ impl Supervisor<'_> {
                         }
                         Err(error) => {
                             suggested = false;
-                            self.check_before_drain::<()>(Err(error), &mut expected, confirmation)?;
+                            self.report_precheck_failure(error, &mut expected, confirmation);
                         }
                         _ => {}
                     }
@@ -298,26 +297,19 @@ impl Supervisor<'_> {
         Ok(rotation)
     }
 
-    fn check_before_drain<T>(
+    fn report_precheck_failure(
         &self,
-        result: Result<Option<T>>,
+        error: Error,
         expected: &mut Option<String>,
         confirmation: bool,
-    ) -> Result<Option<T>> {
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) if error.kind() == ErrorKind::ConcurrentChange => {
-                *expected = None;
-                self.term.status("agy login changed or became unreadable; switching is disabled for this session");
-                Ok(None)
-            }
-            Err(error) if error.kind() == ErrorKind::RecoveryRequired => Err(error),
-            Err(error) => {
-                if confirmation {
-                    self.term.status(error.message());
-                }
-                Ok(None)
-            }
+    ) {
+        if error.kind() == ErrorKind::ConcurrentChange {
+            *expected = None;
+            self.term.status(
+                "agy login changed or became unreadable; switching is disabled for this session",
+            );
+        } else if confirmation {
+            self.term.status(error.message());
         }
     }
 

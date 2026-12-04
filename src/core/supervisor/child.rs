@@ -77,6 +77,11 @@ pub(super) struct ChildSession {
     workers: Vec<JoinHandle<()>>,
 }
 
+pub(super) struct ClosedSession {
+    pub(super) code: i32,
+    pub(super) drain_started: bool,
+}
+
 impl ChildSession {
     pub(super) fn spawn(
         bin: &Path,
@@ -172,10 +177,11 @@ impl ChildSession {
         observe_exit(self.pid).map_err(|e| Error::io("observing supervised child", e.into()))
     }
 
-    pub(super) fn close(mut self, term: &Terminal, grace: Duration) -> Result<i32> {
+    pub(super) fn close(mut self, term: &Terminal, grace: Duration) -> Result<ClosedSession> {
         term.input.lock().unwrap().accept(false);
         self.relay.closing.store(true, SeqCst);
-        if !grace.is_zero() && !term.quitting() && !self.exited()? {
+        let drain_started = !grace.is_zero() && !term.quitting() && !self.exited()?;
+        if drain_started {
             self.relay.control.store(1, SeqCst);
             let start = Instant::now();
             while !term.quitting() && !self.exited()? && start.elapsed() < grace {
@@ -211,7 +217,10 @@ impl ChildSession {
                 for worker in self.workers.drain(..) {
                     join_until(worker, start, Duration::from_millis(100));
                 }
-                return Ok(code);
+                return Ok(ClosedSession {
+                    code,
+                    drain_started,
+                });
             }
             thread::sleep(TICK);
         }

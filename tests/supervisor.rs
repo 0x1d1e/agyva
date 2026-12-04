@@ -146,6 +146,8 @@ esac
     for arg in "$@"; do printf '|%s' "$arg"; done
     printf '\n'
 } >> launches
+printf '%s\n' "$$" > interactive-pid
+if [ -f no-read ]; then stty raw -echo; fi
 printf 'READY\n'
 if [ -f exit-now ]; then
     if [ -f closed-stdio ]; then
@@ -167,6 +169,7 @@ while IFS= read -r input; do
         printf 'DRAIN\n'
         if [ -f hold-drain ]; then exec sleep 30; fi
         if [ -f quota-after-drain ]; then mv quota-after-drain quota.json; fi
+        if [ -f slow-after-drain ]; then touch sleep-usage; fi
         exit 0
     fi
     printf 'RECEIVED %s\n' "$input"
@@ -606,16 +609,24 @@ done
 
     #[test]
     fn quit_wins_over_queued_switch_and_blocked_pty_input_and_output() {
-        let s = Sandbox::ready(&[BOB, ALICE]);
-        s.put("no-read", "");
-        s.put("flood-output", "");
-        let mut p = s.wrap(&[]);
-        p.until("READY");
-        p.send(&vec![b'a'; 96 * 1024]);
-        p.send(b"\x1ds\x1dq");
-        assert_eq!(p.wait(), 0);
-        s.assert_login(ALICE);
-        assert_eq!(s.launches().len(), 1);
+        for flood_output in [false, true] {
+            let s = Sandbox::ready(&[BOB, ALICE]);
+            s.put("no-read", "");
+            if flood_output {
+                s.put("flood-output", "");
+            }
+            let mut p = s.wrap(&[]);
+            p.until("READY");
+            let child = wait_pid(&s.path("interactive-pid"));
+            p.send(&vec![b'a'; 96 * 1024]);
+            thread::sleep(Duration::from_millis(150));
+            p.send(b"\x1ds\x1dq");
+            thread::sleep(Duration::from_millis(150));
+            assert_eq!(p.wait(), 0);
+            assert_stopped(child);
+            s.assert_login(ALICE);
+            assert_eq!(s.launches().len(), 1);
+        }
     }
 
     #[test]
@@ -626,7 +637,8 @@ done
         p.until("READY");
         p.send(SWITCH);
         p.until("DRAIN");
-        p.send(QUIT);
+        let supervisor = Pid::from_raw(p.child.process_id().unwrap() as i32).unwrap();
+        kill_process(supervisor, Signal::TERM).unwrap();
         assert_eq!(p.wait(), 0);
         assert_eq!(s.launches().len(), 1);
         s.assert_login(ALICE);
@@ -688,19 +700,33 @@ done
 
     #[test]
     fn quit_cancels_slow_production_quota_and_its_helpers() {
-        let s = Sandbox::ready(&[BOB, ALICE]);
-        s.put("sleep-usage", "");
-        let mut p = s.wrap(&["--model", "gemini"]);
-        p.until("READY");
-        p.send(SWITCH);
-        let usage = wait_pid(&s.path("usage.log"));
-        let helper = wait_pid(&s.path("usage-helper"));
-        p.send(QUIT);
-        assert_eq!(p.wait(), 0);
-        assert_stopped(usage);
-        assert_stopped(helper);
-        assert_eq!(s.launches().len(), 1);
-        s.assert_login(ALICE);
+        for after_drain in [false, true] {
+            let s = Sandbox::ready(&[BOB, ALICE]);
+            s.put(
+                if after_drain {
+                    "slow-after-drain"
+                } else {
+                    "sleep-usage"
+                },
+                "",
+            );
+            let mut p = s.wrap(&["--model", "gemini"]);
+            p.until("READY");
+            p.send(SWITCH);
+            if after_drain {
+                p.until("DRAIN");
+            }
+            let helper = wait_pid(&s.path("usage-helper"));
+            let usage = fs::read_to_string(s.path("usage.log")).unwrap();
+            assert_eq!(usage.lines().count(), if after_drain { 2 } else { 1 });
+            let worker = Pid::from_raw(usage.lines().last().unwrap().parse().unwrap()).unwrap();
+            p.send(QUIT);
+            assert_eq!(p.wait(), 0);
+            assert_stopped(worker);
+            assert_stopped(helper);
+            assert_eq!(s.launches().len(), 1);
+            s.assert_login(ALICE);
+        }
     }
 
     #[cfg(target_os = "linux")]
