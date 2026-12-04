@@ -665,17 +665,6 @@ pub fn run_supervisor(app: &App, cfg: &SupervisorConfig) -> Result<i32> {
             .openpty(current_pty_size())
             .map_err(|e| Error::io(format!("opening PTY: {e}"), io::Error::other(e.to_string())))?;
 
-        let cmd = build_agy_command(&agy_bin, &current_args, &cwd);
-        let spawn_time = Instant::now();
-        let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
-            Error::io(
-                format!("spawning {}: {e}", agy_bin.display()),
-                io::Error::other(e.to_string()),
-            )
-        })?;
-        drop(pair.slave);
-
-        let child_pid = child.process_id();
         let master: Box<dyn MasterPty + Send> = pair.master;
         let mut reader = master.try_clone_reader().map_err(|e| {
             Error::io(
@@ -689,6 +678,18 @@ pub fn run_supervisor(app: &App, cfg: &SupervisorConfig) -> Result<i32> {
                 io::Error::other(e.to_string()),
             )
         })?;
+
+        let cmd = build_agy_command(&agy_bin, &current_args, &cwd);
+        let spawn_time = Instant::now();
+        let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
+            Error::io(
+                format!("spawning {}: {e}", agy_bin.display()),
+                io::Error::other(e.to_string()),
+            )
+        })?;
+        drop(pair.slave);
+
+        let child_pid = child.process_id();
         let writer: SharedWriter = Arc::new(Mutex::new(writer));
         if let Ok(mut slot) = active_writer.lock() {
             *slot = Some(writer.clone());

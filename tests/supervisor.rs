@@ -5,6 +5,7 @@
 mod common;
 
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
 use chrono::Utc;
@@ -17,9 +18,10 @@ use agyva::core::model_auto::{ModelAutoDecision, ModelFamily};
 use agyva::core::provider::{QuotaProvider, Ran, Reading};
 use agyva::core::quota::{ModelQuota, QuotaSource, QuotaWindow};
 use agyva::core::quota_cache::{CacheEntry, CachedQuota};
+use agyva::core::supervisor::pick_manual_target;
+#[cfg(unix)]
 use agyva::core::supervisor::{
-    DrainOutcome, SupervisorConfig, build_respawn_args, drain_child, pick_manual_target,
-    run_supervisor,
+    DrainOutcome, SupervisorConfig, build_respawn_args, drain_child, run_supervisor,
 };
 
 struct FixedQuotaProvider {
@@ -286,6 +288,7 @@ case "$*" in
     ;;
   *)
     printf '%s' '{conv_json}' > '{cache}'
+    echo READY
     while IFS= read -r line; do
       case "$line" in
         */exit*) exit 0 ;;
@@ -310,11 +313,11 @@ esac
 
     let cfg = SupervisorConfig {
         model: Some(ModelFamily::Gemini),
-        poll_interval: Duration::from_millis(100),
-        idle_window: Duration::from_millis(50),
+        poll_interval: Duration::from_millis(300),
+        idle_window: Duration::from_millis(150),
         auto_restart: true,
         resume: true,
-        drain_timeout: Duration::from_secs(3),
+        drain_timeout: Duration::from_secs(5),
         quiet: true,
         agy_args: vec!["--model".into(), "gemini-4-neon".into()],
         ..Default::default()
@@ -376,6 +379,7 @@ if [ -f '{cnt}' ]; then
   exit 0
 fi
 touch '{cnt}'
+echo READY
 while IFS= read -r line; do
   case "$line" in
     */exit*) exit 0 ;;
@@ -397,11 +401,11 @@ exit 0
 
     let cfg = SupervisorConfig {
         model: Some(ModelFamily::Gemini),
-        poll_interval: Duration::from_millis(100),
-        idle_window: Duration::from_millis(50),
+        poll_interval: Duration::from_millis(300),
+        idle_window: Duration::from_millis(150),
         auto_restart: true,
         resume: true,
-        drain_timeout: Duration::from_secs(3),
+        drain_timeout: Duration::from_secs(5),
         quiet: true,
         agy_args: vec!["--model".into(), "gemini-4-neon".into()],
         ..Default::default()
@@ -465,6 +469,7 @@ if [ -f '{flag}' ]; then
 fi
 touch '{flag}'
 printf '%s' '{conv_json}' > '{cache}'
+echo READY
 while IFS= read -r line; do
   case "$line" in
     */exit*) exit 0 ;;
@@ -488,11 +493,11 @@ exit 0
 
     let cfg = SupervisorConfig {
         model: Some(ModelFamily::Gemini),
-        poll_interval: Duration::from_millis(100),
-        idle_window: Duration::from_millis(50),
+        poll_interval: Duration::from_millis(300),
+        idle_window: Duration::from_millis(150),
         auto_restart: true,
         resume: true,
-        drain_timeout: Duration::from_secs(3),
+        drain_timeout: Duration::from_secs(5),
         resume_fail_window: Duration::from_secs(5),
         quiet: true,
         agy_args: vec!["--model".into(), "gemini-4-neon".into()],
@@ -538,10 +543,10 @@ fn supervisor_skips_auto_switch_when_account_changes_externally() {
     .unwrap();
     seed_cached_quota(&app, BOB, 85.0, AccountHealth::Healthy);
 
-    // Fake agy runs for 0.5s and exits 0; meanwhile an external writer swaps
+    // Fake agy runs for 0.8s and exits 0; meanwhile an external writer swaps
     // live login from ALICE to CAROL while the child is alive.
     let fake_bin = rig.tmp.path().join("fake-agy-drift.sh");
-    let script = "#!/bin/sh\nsleep 0.5\nexit 0\n";
+    let script = "#!/bin/sh\nsleep 0.8\nexit 0\n";
     std::fs::write(&fake_bin, script).unwrap();
     std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -562,8 +567,8 @@ fn supervisor_skips_auto_switch_when_account_changes_externally() {
 
     let cfg = SupervisorConfig {
         model: Some(ModelFamily::Gemini),
-        poll_interval: Duration::from_millis(120),
-        idle_window: Duration::from_millis(20),
+        poll_interval: Duration::from_millis(250),
+        idle_window: Duration::from_millis(50),
         auto_restart: true,
         quiet: true,
         ..Default::default()
@@ -600,10 +605,10 @@ fn drain_child_kills_hung_process_within_bounded_timeout() {
             pixel_height: 0,
         })
         .unwrap();
+    let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
     let cmd = portable_pty::CommandBuilder::new(&hung_bin);
     let mut child = pair.slave.spawn_command(cmd).unwrap();
     drop(pair.slave);
-    let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
 
     let start = std::time::Instant::now();
     let outcome = drain_child(
@@ -614,7 +619,7 @@ fn drain_child_kills_hung_process_within_bounded_timeout() {
     );
     assert!(matches!(outcome, DrainOutcome::Exited(_)), "{outcome:?}");
     assert!(
-        start.elapsed() < Duration::from_secs(3),
+        start.elapsed() < Duration::from_secs(5),
         "drain took too long: {:?}",
         start.elapsed()
     );

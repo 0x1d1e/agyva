@@ -258,10 +258,17 @@ fn binary_once_switches_and_prints_the_restart_notice() {
     }
     let p = |rel: &str| tmp.path().join(rel);
     let run = |args: &[&str]| {
-        let o = Command::new(env!("CARGO_BIN_EXE_agyva"))
-            .args(args)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+        let mut c = Command::new(env!("CARGO_BIN_EXE_agyva"));
+        c.args(args).env_clear();
+        #[cfg(unix)]
+        c.env("PATH", "/usr/bin:/bin");
+        #[cfg(windows)]
+        for k in ["COMSPEC", "SystemRoot"] {
+            if let Some(v) = std::env::var_os(k) {
+                c.env(k, v);
+            }
+        }
+        let o = c
             .env("HOME", p("home"))
             .env("AGYVA_CONFIG_DIR", p("cfg"))
             .env("AGYVA_STATE_DIR", p("state"))
