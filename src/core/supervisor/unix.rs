@@ -30,6 +30,9 @@ mod terminal;
 use child::ChildSession;
 use terminal::{TICK, Terminal};
 
+const SUSPENDED_PAUSE: &str =
+    "quota polling paused: the account is suspended (press Ctrl+] then s to check once)";
+
 pub(super) fn run(app: &App, cfg: &SupervisorConfig) -> Result<i32> {
     if !io::stdin().is_terminal() {
         return Err(Error::usage(
@@ -213,8 +216,13 @@ impl Supervisor<'_> {
         let mut poll = None::<Worker<QuotaSample>>;
         let mut confirming = false;
         let mut confirm_requested = false;
-        let mut suspended = false;
-        let mut suspension_noted = false;
+        let mut suspended = expected
+            .as_deref()
+            .is_some_and(|id| self.account_suspended(id));
+        let mut suspension_noted = suspended;
+        if suspended {
+            self.term.status(SUSPENDED_PAUSE);
+        }
         let mut suggested = false;
         let rotation = loop {
             if self.term.quitting() || child.exited()? {
@@ -291,9 +299,7 @@ impl Supervisor<'_> {
                 if flagged {
                     if !suspension_noted {
                         suspension_noted = true;
-                        self.term.status(
-                            "quota polling paused: the account is suspended (press Ctrl+] then s to check once)",
-                        );
+                        self.term.status(SUSPENDED_PAUSE);
                     }
                 } else {
                     suspension_noted = false;

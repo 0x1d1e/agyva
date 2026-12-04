@@ -245,6 +245,19 @@ done
                 .unwrap();
         }
 
+        fn suspend(&self, who: Identity) {
+            let app = App::new(
+                self.dirs.clone(),
+                self.native.clone(),
+                Env::default(),
+                Config::default(),
+            )
+            .with_session_scan(SessionScan::PresenceOnly);
+            app.suspended_markers()
+                .mark(&id_of(who), Utc::now())
+                .unwrap();
+        }
+
         fn wrap(&self, args: &[&str]) -> Pty {
             let mut command = self.command();
             command.arg("wrap").args(args);
@@ -380,6 +393,31 @@ done
             }
         }
 
+        /// Sample until `text` appears somewhere in the output, without
+        /// consuming it, so later assertions can still count it.
+        fn expect(&mut self, text: &str) {
+            let start = Instant::now();
+            loop {
+                self.sample();
+                if self.seen.windows(text.len()).any(|w| w == text.as_bytes()) {
+                    return;
+                }
+                assert!(
+                    start.elapsed() < LIMIT,
+                    "missing {text:?} in {}",
+                    String::from_utf8_lossy(&self.seen)
+                );
+                thread::sleep(TICK);
+            }
+        }
+
+        fn occurrences(&self, text: &str) -> usize {
+            self.seen
+                .windows(text.len())
+                .filter(|w| *w == text.as_bytes())
+                .count()
+        }
+
         fn wait(&mut self) -> u32 {
             let start = Instant::now();
             loop {
@@ -466,6 +504,38 @@ done
             first + 1,
             "confirmation must poll exactly once"
         );
+        p.send(QUIT);
+        assert_eq!(p.wait(), 0);
+    }
+
+    #[test]
+    fn persisted_suspension_skips_the_first_poll_and_notes_once() {
+        let s = Sandbox::ready(&[BOB, ALICE]);
+        s.suspend(ALICE);
+        let mut p = s.wrap(&["--model", "gemini", "--poll-secs", "1"]);
+        p.expect("READY");
+        p.expect("polling paused");
+        thread::sleep(Duration::from_millis(2_200));
+        p.sample();
+        assert_eq!(
+            usage_calls(&s),
+            0,
+            "a known suspended account must not be polled after a restart"
+        );
+        assert_eq!(
+            p.occurrences("polling paused"),
+            1,
+            "the pause must be noted exactly once"
+        );
+
+        // Ctrl+] then s still checks exactly once; a healthy sample keeps the
+        // session so no restart poll follows.
+        s.put("quota.json", common::fake_agy::usage_json(0.9, 0.9));
+        p.send(SWITCH);
+        wait_usage(&s, 1);
+        p.until("remaining is 90.0%; not switching");
+        thread::sleep(Duration::from_millis(1_200));
+        assert_eq!(usage_calls(&s), 1, "confirmation must poll exactly once");
         p.send(QUIT);
         assert_eq!(p.wait(), 0);
     }
