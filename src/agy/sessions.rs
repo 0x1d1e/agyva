@@ -79,6 +79,15 @@ impl SessionReport {
 }
 
 pub fn detect(paths: &AgyPaths, scan: SessionScan) -> SessionReport {
+    detect_excluding_pid(paths, scan, None)
+}
+
+/// Detect running `agy` sessions while ignoring a specific supervised child PID.
+pub fn detect_excluding_pid(
+    paths: &AgyPaths,
+    scan: SessionScan,
+    exclude_pid: Option<u32>,
+) -> SessionReport {
     // An AGY home that has never existed really has no sessions; one that
     // exists but cannot be read is an unknown answer, never "no sessions".
     let (presence_locks, stale_presence_locks, uncertain) =
@@ -97,7 +106,7 @@ pub fn detect(paths: &AgyPaths, scan: SessionScan) -> SessionReport {
     // Skipping the scan is a deliberate "not looked at", not a failure to
     // look: it never sets `uncertain`, so the answer stays known.
     let (agy_pids, scan_uncertain) = match scan {
-        SessionScan::ProcessTable => detect_processes(),
+        SessionScan::ProcessTable => detect_processes(exclude_pid),
         SessionScan::PresenceOnly => (Vec::new(), None),
     };
     SessionReport {
@@ -179,7 +188,7 @@ fn is_agy_process_name(name: &std::ffi::OsStr) -> bool {
         .is_some_and(|n| n == "agy" || n.eq_ignore_ascii_case("agy.exe"))
 }
 
-fn detect_processes() -> (Vec<u32>, Option<String>) {
+fn detect_processes(exclude_pid: Option<u32>) -> (Vec<u32>, Option<String>) {
     let mut sys = System::new();
     let seen = sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
@@ -193,7 +202,7 @@ fn detect_processes() -> (Vec<u32>, Option<String>) {
         .processes()
         .iter()
         .filter(|(pid, p)| {
-            if Some(**pid) == current_pid {
+            if Some(**pid) == current_pid || Some(pid.as_u32()) == exclude_pid {
                 return false;
             }
             if !is_agy_process_name(p.name()) {

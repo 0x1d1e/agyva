@@ -113,12 +113,75 @@ fn percent_text(pct: f64) -> String {
     format!("{pct:.1}%")
 }
 
+/// Decision from evaluating one model family's live quota without switching.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModelAutoDecision {
+    Hold(String),
+    Switch { target: String, remaining: f64 },
+}
+
 struct Candidate {
     alias: String,
     remaining: f64,
 }
 
 impl App {
+    /// Live-read the active account and decide whether `family` should rotate,
+    /// without executing the switch. Used by both `model_auto_once` and the
+    /// PTY supervisor.
+    pub fn evaluate_model_auto(
+        &self,
+        family: ModelFamily,
+        now: DateTime<Utc>,
+    ) -> Result<ModelAutoDecision> {
+        self.require_no_pending()?;
+        let refreshed = self.refresh_active(true)?;
+        if !matches!(refreshed.status, RefreshStatus::Refreshed) {
+            let detail = refreshed
+                .unavailable()
+                .map(|u| u.detail.clone())
+                .unwrap_or_else(|| "live refresh did not run".into());
+            return Err(Error::backend(format!(
+                "could not live-read the active account: {detail}"
+            )));
+        }
+        let groups = refreshed
+            .live
+            .as_ref()
+            .and_then(|live| live.groups.as_deref())
+            .unwrap_or(&[]);
+        let Some(remaining) = family_remaining(groups, family) else {
+            return Ok(ModelAutoDecision::Hold(format!(
+                "{} was not reported; not switching",
+                family.label()
+            )));
+        };
+        if remaining >= REMAINING_SWITCH_BELOW {
+            return Ok(ModelAutoDecision::Hold(format!(
+                "{} remaining is {}; not switching",
+                family.label(),
+                percent_text(remaining)
+            )));
+        }
+        if let Some(wait) = cooldown_remaining(&self.dirs, now)? {
+            return Ok(ModelAutoDecision::Hold(format!(
+                "cooling down for {}s after a switch; not switching",
+                wait.as_secs().max(1)
+            )));
+        }
+        let active = refreshed.account_id.as_deref();
+        let Some(candidate) = self.best_candidate(family, active, now)? else {
+            return Ok(ModelAutoDecision::Hold(format!(
+                "no eligible account for {}; not switching",
+                family.label()
+            )));
+        };
+        Ok(ModelAutoDecision::Switch {
+            target: candidate.alias,
+            remaining,
+        })
+    }
+
     /// One evaluation. Live-reads the active account, then may switch through
     /// the journaled `use` path. Standby accounts are cache only.
     pub fn model_auto_once(
