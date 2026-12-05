@@ -303,10 +303,33 @@ impl App {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn best_wrap_candidate(
+        &self,
+        family: ModelFamily,
+        active_id: &str,
+        excluded: &std::collections::HashSet<String>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<String>> {
+        self.best_candidate_excluding(family, Some(active_id), excluded, now)
+            .map(|c| c.map(|cand| cand.id))
+    }
+
     fn best_candidate(
         &self,
         family: ModelFamily,
         active_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Candidate>> {
+        let empty = std::collections::HashSet::new();
+        self.best_candidate_excluding(family, active_id, &empty, now)
+    }
+
+    fn best_candidate_excluding(
+        &self,
+        family: ModelFamily,
+        active_id: Option<&str>,
+        excluded: &std::collections::HashSet<String>,
         now: DateTime<Utc>,
     ) -> Result<Option<Candidate>> {
         let reg = self.load_registry()?;
@@ -317,7 +340,7 @@ impl App {
         );
         let mut best: Option<Candidate> = None;
         for account in &reg.accounts {
-            if active_id == Some(account.id.as_str()) {
+            if active_id == Some(account.id.as_str()) || excluded.contains(&account.id) {
                 continue;
             }
             let entry = cache.accounts.get(&account.id);
