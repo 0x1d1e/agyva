@@ -38,6 +38,7 @@ struct Relay {
     eof: AtomicBool,
     closing: AtomicBool,
     done: AtomicBool,
+    quota_hit: AtomicBool,
     control: AtomicU8,
     foreground: Mutex<OtherForeground>,
 }
@@ -132,6 +133,7 @@ impl ChildSession {
         args: &[String],
         cwd: &Path,
         term: &Terminal,
+        detect_quota: bool,
     ) -> Result<Option<Self>> {
         let size = tcgetwinsize(term.tty())
             .ok()
@@ -196,6 +198,7 @@ impl ChildSession {
             eof: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             done: AtomicBool::new(false),
+            quota_hit: AtomicBool::new(false),
             control: AtomicU8::new(0),
             foreground: Mutex::default(),
         });
@@ -203,7 +206,7 @@ impl ChildSession {
         let workers = vec![
             {
                 let (relay, output) = (relay.clone(), term.output.clone());
-                thread::spawn(move || read_master(master, pid, &relay, &output))
+                thread::spawn(move || read_master(master, pid, &relay, &output, detect_quota))
             },
             {
                 let (relay, input) = (relay.clone(), term.input.clone());
@@ -228,6 +231,10 @@ impl ChildSession {
 
     pub(super) fn exited(&self) -> Result<bool> {
         observe_exit(self.pid).map_err(|e| Error::io("observing supervised child", e.into()))
+    }
+
+    pub(super) fn take_quota_hit(&self) -> bool {
+        self.relay.quota_hit.swap(false, SeqCst)
     }
 
     pub(super) fn close(mut self, term: &Terminal, grace: Duration) -> Result<ClosedSession> {
@@ -449,16 +456,107 @@ fn owned_session(pid: Pid) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum AnsiState {
+    #[default]
+    Normal,
+    Esc,
+    Csi,
+    Osc,
+    OscEsc,
+}
+
+/// Bounded streaming detector for explicit `agy` quota-exhaustion banners on
+/// the PTY output stream. Strips ANSI CSI/OSC escapes and normalizes ASCII
+/// case and whitespace across arbitrary read chunk boundaries.
+#[derive(Default)]
+struct QuotaBannerDetector {
+    ansi: AnsiState,
+    window: String,
+    last_space: bool,
+}
+
+impl QuotaBannerDetector {
+    const MAX_WINDOW: usize = 512;
+    const KEEP_TAIL: usize = 256;
+    const PATTERNS: &[&str] = &["individual quota reached", "quota reached. please upgrade"];
+
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        let mut matched = false;
+        for &b in bytes {
+            match self.ansi {
+                AnsiState::Normal => {
+                    if b == 0x1b {
+                        self.ansi = AnsiState::Esc;
+                    } else if b.is_ascii_whitespace() {
+                        if !self.last_space {
+                            self.window.push(' ');
+                            self.last_space = true;
+                        }
+                    } else if b.is_ascii_graphic() {
+                        self.window.push(b.to_ascii_lowercase() as char);
+                        self.last_space = false;
+                    }
+                }
+                AnsiState::Esc => {
+                    self.ansi = match b {
+                        b'[' => AnsiState::Csi,
+                        b']' => AnsiState::Osc,
+                        _ => AnsiState::Normal,
+                    };
+                }
+                AnsiState::Csi => {
+                    if (0x40..=0x7e).contains(&b) {
+                        self.ansi = AnsiState::Normal;
+                    }
+                }
+                AnsiState::Osc => {
+                    if b == 0x07 {
+                        self.ansi = AnsiState::Normal;
+                    } else if b == 0x1b {
+                        self.ansi = AnsiState::OscEsc;
+                    }
+                }
+                AnsiState::OscEsc => {
+                    self.ansi = if b == b'\\' {
+                        AnsiState::Normal
+                    } else {
+                        AnsiState::Osc
+                    };
+                }
+            }
+            if self.window.len() >= Self::MAX_WINDOW {
+                if Self::PATTERNS.iter().any(|p| self.window.contains(p)) {
+                    matched = true;
+                    self.window.clear();
+                    self.last_space = false;
+                } else {
+                    let drop_to = self.window.len() - Self::KEEP_TAIL;
+                    self.window.drain(..drop_to);
+                }
+            }
+        }
+        if !matched && Self::PATTERNS.iter().any(|p| self.window.contains(p)) {
+            matched = true;
+            self.window.clear();
+            self.last_space = false;
+        }
+        matched
+    }
+}
+
 fn read_master(
     mut master: File,
     leader: Pid,
     relay: &Relay,
     output: &std::sync::mpsc::SyncSender<Vec<u8>>,
+    detect_quota: bool,
 ) {
     let mut buf = [0; 4096];
     let mut pending = None;
     let mut next_probe = Instant::now();
     let mut last_group = None;
+    let mut detector = detect_quota.then(QuotaBannerDetector::default);
     while !relay.done.load(SeqCst) {
         if Instant::now() >= next_probe {
             next_probe = Instant::now() + TICK;
@@ -483,7 +581,15 @@ fn read_master(
         }
         match master.read(&mut buf) {
             Ok(0) => break,
-            Ok(count) => pending = Some(buf[..count].to_vec()),
+            Ok(count) => {
+                let chunk = &buf[..count];
+                if let Some(det) = &mut detector
+                    && det.feed(chunk)
+                {
+                    relay.quota_hit.store(true, SeqCst);
+                }
+                pending = Some(chunk.to_vec());
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(TICK),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) if e.raw_os_error() == Some(Errno::IO.raw_os_error()) => break,
@@ -544,8 +650,20 @@ fn resize_master(master: &File, tty: &File, done: &AtomicBool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{GroupEvidence, group_is_gone, perm_evidence};
+    use super::{GroupEvidence, QuotaBannerDetector, group_is_gone, perm_evidence};
     use rustix::io::Errno;
+
+    #[test]
+    fn quota_banner_detector_matches_exact_and_ansi_split_banners() {
+        let mut det = QuotaBannerDetector::default();
+        assert!(!det.feed(b"normal output without any quota error\r\n"));
+        assert!(det.feed(
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h34m49s.".as_bytes()
+        ));
+        assert!(!det.feed(b"still normal\r\n"));
+        assert!(!det.feed(b"\x1b[33mIndividual \x1b[1mquota\r\n"));
+        assert!(det.feed(b"  reached\x1b[0m. Resets in 1h"));
+    }
 
     #[test]
     fn a_live_leader_never_justifies_tolerating_eperm() {
