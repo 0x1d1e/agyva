@@ -777,23 +777,66 @@ done
     }
 
     #[test]
-    fn obsolete_auto_restart_is_rejected_and_initial_account_is_explicit() {
+    fn initial_account_is_explicit() {
         let s = Sandbox::ready(&[BOB, ALICE]);
-        let r = s
-            .command()
-            .args(["wrap", "--account", "bob", "--auto-restart"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(r.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&r.stderr).contains("--auto-restart was removed"));
         s.assert_login(ALICE);
-        assert!(s.launches().is_empty());
         let mut p = s.wrap(&["--account", "bob"]);
         p.until("READY");
         s.assert_login(BOB);
         p.send(QUIT);
         assert_eq!(p.wait(), 0);
+    }
+
+    #[test]
+    fn auto_restart_switches_on_pty_quota_banner_and_avoids_ping_pong() {
+        let s = Sandbox::ready(&[BOB, ALICE]);
+        fs::write(
+            &s.bin,
+            r#"#!/bin/sh
+set -eu
+cd "$WRAP_TEST_ROOT"
+if [ "${1:-}" = --version ]; then printf 'agy 1.5.9\n'; exit 0; fi
+printf 'launch\n' >> launches
+n=$(wc -l < launches | tr -d ' ')
+printf 'READY-%s\n' "$n"
+printf '\033[33m⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h34m49s.\033[0m\n'
+while IFS= read -r input; do
+    if [ "$input" = /exit ]; then
+        printf 'DRAIN-%s\n' "$n"
+        exit 0
+    fi
+done
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&s.bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut p = s.wrap(&["--auto-restart"]);
+        p.until("READY-1");
+        p.until("auto-switching accounts");
+        p.until("DRAIN-1");
+        p.until("switched to bob");
+        p.until("READY-2");
+        p.until("no alternate account is available");
+        s.assert_login(BOB);
+        assert_eq!(s.launches().len(), 2);
+        p.send(QUIT);
+        assert_eq!(p.wait(), 0);
+        s.assert_login(BOB);
+    }
+
+    #[test]
+    fn auto_restart_with_model_switches_automatically_on_low_quota_poll() {
+        let s = Sandbox::ready(&[BOB, ALICE]);
+        s.put("exit-on-restart", "");
+        let mut p = s.wrap(&["--model", "gemini", "--poll-secs", "1", "--auto-restart"]);
+        p.until("READY");
+        p.until("auto-switching accounts");
+        p.until("DRAIN");
+        p.until("switched to bob");
+        assert_eq!(p.wait(), 9);
+        s.assert_login(BOB);
+        assert_eq!(s.launches().len(), 2);
     }
 
     #[test]

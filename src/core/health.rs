@@ -355,6 +355,8 @@ pub fn classify(sig: &Signals, quota: Option<&[ModelQuota]>) -> Classification {
             "quota exceeded",
             "exceeded your quota",
             "quota exhausted",
+            "quota reached",
+            "individual quota reached",
         ],
     ) {
         return verdict(
@@ -427,5 +429,21 @@ pub fn classify(sig: &Signals, quota: Option<&[ModelQuota]>) -> Classification {
             },
             false,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_individual_quota_reached_banner_as_quota_limited() {
+        let sig = Signals {
+            exit_code: Some(1),
+            timed_out: false,
+            text: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h34m49s.".into(),
+        };
+        let class = classify(&sig, None);
+        assert_eq!(class.state, AccountHealth::QuotaLimited);
     }
 }

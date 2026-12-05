@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -82,6 +83,7 @@ struct Supervisor<'a> {
 struct Rotation {
     expected: String,
     target_id: String,
+    skip_post_drain_quota: bool,
 }
 
 enum SessionEnd {
@@ -92,7 +94,7 @@ enum SessionEnd {
 impl Supervisor<'_> {
     fn run(&self) -> Result<i32> {
         let app = self.app;
-        if self.cfg.initial_target.is_some() || self.cfg.model.is_some() {
+        if self.cfg.initial_target.is_some() || self.cfg.model.is_some() || self.cfg.auto_restart {
             let Some(compat) = self.compatibility()? else {
                 return Ok(exit::OK);
             };
@@ -123,11 +125,12 @@ impl Supervisor<'_> {
         drop(lock);
 
         let fresh_args = restart_args(&self.cfg.agy_args);
+        let mut exhausted_in_session = HashSet::new();
         while let Some(child) = next {
-            match self.watch(child, expected.take())? {
+            match self.watch(child, expected.take(), &mut exhausted_in_session)? {
                 SessionEnd::Exit(code) => return Ok(code),
                 SessionEnd::Rotate(rotation) => {
-                    let Some(sample) = self.post_drain(&rotation.expected)? else {
+                    let Some(sample) = self.post_drain(&rotation)? else {
                         return Ok(exit::OK);
                     };
                     let Some(lock) = self.login_lock(sample.lock)? else {
@@ -159,7 +162,7 @@ impl Supervisor<'_> {
 
     fn spawn(&self, args: &[String]) -> Result<Option<ChildSession>> {
         self.term.switch.store(false, SeqCst);
-        ChildSession::spawn(&self.bin, args, &self.cwd, self.term)
+        ChildSession::spawn(&self.bin, args, &self.cwd, self.term, self.cfg.auto_restart)
     }
 
     fn compatibility(&self) -> Result<Option<Compat>> {
@@ -184,8 +187,13 @@ impl Supervisor<'_> {
         }
     }
 
-    fn watch(&self, child: ChildSession, expected: Option<String>) -> Result<SessionEnd> {
-        let requested = self.watch_running(&child, expected);
+    fn watch(
+        &self,
+        child: ChildSession,
+        expected: Option<String>,
+        exhausted_in_session: &mut HashSet<String>,
+    ) -> Result<SessionEnd> {
+        let requested = self.watch_running(&child, expected, exhausted_in_session);
         let drain = matches!(requested, Ok(Some(_))) && !self.term.quitting();
         if drain {
             self.term.status("draining agy before switching accounts");
@@ -211,6 +219,7 @@ impl Supervisor<'_> {
         &self,
         child: &ChildSession,
         mut expected: Option<String>,
+        exhausted_in_session: &mut HashSet<String>,
     ) -> Result<Option<Rotation>> {
         let mut last_poll = Instant::now();
         let mut poll = None::<Worker<QuotaSample>>;
@@ -224,6 +233,7 @@ impl Supervisor<'_> {
             self.term.status(SUSPENDED_PAUSE);
         }
         let mut suggested = false;
+        let mut banner_unverified_noted = false;
         let rotation = loop {
             if self.term.quitting() || child.exited()? {
                 break None;
@@ -239,6 +249,7 @@ impl Supervisor<'_> {
                             break expected.take().map(|expected| Rotation {
                                 expected,
                                 target_id,
+                                skip_post_drain_quota: true,
                             });
                         }
                         Ok(None) => {}
@@ -254,6 +265,39 @@ impl Supervisor<'_> {
                 }
             }
 
+            if self.cfg.auto_restart && child.take_quota_hit() {
+                match &expected {
+                    None => {
+                        if !banner_unverified_noted {
+                            banner_unverified_noted = true;
+                            self.term.status(
+                                "quota reached in agy output, but switching is disabled because its login could not be verified",
+                            );
+                        }
+                    }
+                    Some(id) => {
+                        exhausted_in_session.insert(id.clone());
+                        match self.auto_banner_target(id, exhausted_in_session) {
+                            Ok(Some(target_id)) => {
+                                self.term
+                                    .status("quota reached in agy output; auto-switching accounts");
+                                break expected.take().map(|expected| Rotation {
+                                    expected,
+                                    target_id,
+                                    skip_post_drain_quota: true,
+                                });
+                            }
+                            Ok(None) => {
+                                self.term.status(
+                                    "quota reached in agy output, but no alternate account is available; keeping the current session",
+                                );
+                            }
+                            Err(error) => self.report_precheck_failure(error, &mut expected, true),
+                        }
+                    }
+                }
+            }
+
             if let Some(worker) = &mut poll
                 && let Some(sample) = worker.try_result()
             {
@@ -264,10 +308,22 @@ impl Supervisor<'_> {
                     let decision =
                         result.and_then(|groups| self.quota_decision(family, id, &groups));
                     match decision {
-                        Ok(ModelAutoDecision::Switch { target_id, .. }) if confirmation => {
+                        Ok(ModelAutoDecision::Switch {
+                            target_id,
+                            remaining,
+                            ..
+                        }) if confirmation || self.cfg.auto_restart => {
+                            if !confirmation {
+                                exhausted_in_session.insert(id.clone());
+                                self.term.status(&format!(
+                                    "{} remaining is {remaining:.1}%; auto-switching accounts",
+                                    family.label(),
+                                ));
+                            }
                             break expected.take().map(|expected| Rotation {
                                 expected,
                                 target_id,
+                                skip_post_drain_quota: false,
                             });
                         }
                         Ok(ModelAutoDecision::Switch { remaining, .. }) if !confirm_requested => {
@@ -379,6 +435,36 @@ impl Supervisor<'_> {
         Ok(candidate.map(|account| account.id.clone()))
     }
 
+    fn auto_banner_target(&self, id: &str, exhausted: &HashSet<String>) -> Result<Option<String>> {
+        let Some(compat) = self.compatibility()? else {
+            return Ok(None);
+        };
+        compat.require(self.app.allow_untested)?;
+        self.app.cache_wrap_compat(compat);
+        self.app.require_wrap_identity(id)?;
+        if let Some(family) = self.cfg.model
+            && let Some(target_id) =
+                self.app
+                    .best_wrap_candidate(family, id, exhausted, Utc::now())?
+        {
+            return Ok(Some(target_id));
+        }
+        let reg = self.app.load_registry()?;
+        let previous = reg
+            .previous
+            .as_deref()
+            .and_then(|previous| reg.find(previous));
+        let valid = |account: &&AccountRecord| {
+            account.id != id
+                && !exhausted.contains(&account.id)
+                && !self.account_suspended(&account.id)
+        };
+        let candidate = previous
+            .filter(valid)
+            .or_else(|| reg.accounts.iter().find(valid));
+        Ok(candidate.map(|account| account.id.clone()))
+    }
+
     fn quota_decision(
         &self,
         family: ModelFamily,
@@ -407,26 +493,31 @@ impl Supervisor<'_> {
         })
     }
 
-    fn post_drain(&self, id: &str) -> Result<Option<QuotaSample>> {
+    fn post_drain(&self, rotation: &Rotation) -> Result<Option<QuotaSample>> {
         if self.term.quitting() {
             return Ok(None);
         }
-        if self.cfg.model.is_none() {
+        if rotation.skip_post_drain_quota || self.cfg.model.is_none() {
             return Ok(Some(QuotaSample {
                 lock: None,
                 groups: Ok(Vec::new()),
             }));
         }
-        self.check_quota(id, true, false)?.wait(self.term)
+        self.check_quota(&rotation.expected, true, false)?
+            .wait(self.term)
     }
 
     fn confirm_target(&self, rotation: &Rotation, groups: Result<Vec<ModelQuota>>) -> Result<bool> {
-        let Some(family) = self.cfg.model else {
+        if rotation.skip_post_drain_quota || self.cfg.model.is_none() {
             return Ok(self
                 .app
                 .load_registry()?
                 .find(&rotation.target_id)
-                .is_some());
+                .is_some()
+                && (!self.cfg.auto_restart || !self.account_suspended(&rotation.target_id)));
+        }
+        let Some(family) = self.cfg.model else {
+            return Ok(false);
         };
         let decision =
             groups.and_then(|groups| self.quota_decision(family, &rotation.expected, &groups));
@@ -464,7 +555,7 @@ impl Supervisor<'_> {
         let result = self.app.switch_for_wrap(
             lock,
             target,
-            expected.is_some() && self.cfg.model.is_some(),
+            expected.is_some() && (self.cfg.model.is_some() || self.cfg.auto_restart),
             WrapSwitchGuard {
                 expected_live: expected,
                 cancelled: &self.term.quit,
