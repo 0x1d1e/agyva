@@ -871,7 +871,7 @@ pub struct AutoArgs {
 
 #[derive(Debug, Args)]
 pub struct WrapArgs {
-    /// Suggest a switch when this model family is over 90% used. Confirm with Ctrl+] then s.
+    /// Watch this model family for over 90% usage. Confirm with Ctrl+] then s, or pass `--auto-restart`.
     #[arg(long, value_enum, ignore_case = true)]
     pub model: Option<AutoModel>,
     /// Account selector to activate before launching `agy`.
@@ -880,7 +880,8 @@ pub struct WrapArgs {
     /// Quota polling interval in seconds when `--model` is set.
     #[arg(long, default_value_t = 60)]
     pub poll_secs: u64,
-    #[arg(long, hide = true)]
+    /// Automatically drain, switch accounts, and respawn when quota is exhausted (PTY banner or `--model` poll).
+    #[arg(long)]
     pub auto_restart: bool,
     #[arg(long = "no-resume", hide = true)]
     _no_resume: bool,
