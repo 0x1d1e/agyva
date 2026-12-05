@@ -302,11 +302,13 @@ Fish completions also resolve saved aliases, `ep:<endpoint>`, profiles, and chec
 ### `agyva wrap`
 
 ```sh
-agyva wrap [--model gemini|claude] [--account <SELECTOR>] [--poll-secs 60] [--drain-timeout-secs 5] [-- <AGY_ARGS...>]
+agyva wrap [--model gemini|claude] [--auto-restart] [--account <SELECTOR>] [--poll-secs 60] [--drain-timeout-secs 5] [-- <AGY_ARGS...>]
 ```
 
 Runs `agy` in an interactive terminal on Linux or macOS. `--account` explicitly activates a saved account before launch. Press `Ctrl+]` then `s` to select an alternate saved account, preferring the previous one. With no alternate, the session keeps running. Press `Ctrl+]` then `q` to quit. A quit interrupts graceful drain and prevents relaunch. Quitting (`Ctrl+]` then `q`, or a terminal signal) stops the supervised process group with a short bounded graceful step and then a forced kill, so no credentials are changed.
 
-With `--model`, polls report low quota and leave the session running. When you press `Ctrl+]` then `s`, the wrapper checks for over 90% usage and an eligible account. It reads quota again after the confirmed drain and revalidates the login, cooldown and candidate under the login lock before switching. If quota recovers or the candidate changes after drain, the wrapper relaunches on the same verified login. `--auto-restart` has been removed.
+With `--model`, polls report low quota and leave the session running by default. When you press `Ctrl+]` then `s`, the wrapper checks for over 90% usage and an eligible account. It reads quota again after the confirmed drain and revalidates the login, cooldown and candidate under the login lock before switching. If quota recovers or the candidate changes after drain, the wrapper relaunches on the same verified login.
+
+With `--auto-restart`, the wrapper rotates automatically without waiting for `Ctrl+]` then `s` whenever `agy`'s PTY output reports `"Individual quota reached"` (or when a `--model` poll crosses 90% usage with an eligible candidate). Accounts that already hit the quota banner in the current `wrap` session are excluded from further automatic switches so two exhausted accounts cannot ping-pong.
 
 The first launch uses your forwarded arguments, including explicit resume options. A relaunch starts a fresh session and removes `agy` resume flags before the forwarded `--` separator. The wrapper returns the child’s exit status after cleanup.

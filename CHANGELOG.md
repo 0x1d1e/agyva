@@ -6,6 +6,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+
+- `agyva wrap --auto-restart` opts in to hands-free account rotation when `agy` prints an `"Individual quota reached"` banner on the PTY or when `--model` polling crosses 90% usage with an eligible standby account, excluding already-exhausted session accounts to prevent ping-pong loops.
+- `agyva health` now classifies `"Individual quota reached"` / `"quota reached"` output as `QuotaLimited`.
+
 ## [0.1.5] - 2026-12-04
 
 ### Added
