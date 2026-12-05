@@ -6,6 +6,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+
+- `agyva wrap --auto-restart` opts in to hands-free account rotation when `agy` prints an `"Individual quota reached"` banner on the PTY or when `--model` polling crosses 90% usage with an eligible standby account, excluding already-exhausted session accounts to prevent ping-pong loops.
+- `agyva health` now classifies `"Individual quota reached"` / `"quota reached"` output as `QuotaLimited`.
+
 ### Changed
 
 - Removed the `agy` `1.5.x` version restriction (`error: refusing to continue: agy <ver> (untested; known-good is 1.5.x)`). Any `agy` version (including `1.6.0+`) is now accepted directly while credential-shape validation still applies. Existing `config.toml` files with `allow_untested_agy` and scripts passing `--allow-untested` remain accepted as deprecated no-ops.
