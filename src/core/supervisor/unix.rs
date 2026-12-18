@@ -415,11 +415,6 @@ impl Supervisor<'_> {
     }
 
     fn auto_banner_target(&self, id: &str, exhausted: &HashSet<String>) -> Result<Option<String>> {
-        let Some(compat) = self.compatibility()? else {
-            return Ok(None);
-        };
-        compat.require(self.app.allow_untested)?;
-        self.app.cache_wrap_compat(compat);
         self.app.require_wrap_identity(id)?;
         if let Some(family) = self.cfg.model
             && let Some(target_id) =
