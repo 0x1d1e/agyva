@@ -1,5 +1,7 @@
-//! Interactive PTY supervisor. A quota check can suggest a switch; only a
-//! keyboard confirmation can end a running generation and authorize rotation.
+//! Interactive PTY supervisor. By default, a quota check only suggests a
+//! switch and keyboard confirmation (`Ctrl+]` then `s`) authorizes rotation.
+//! With opt-in `--auto-restart`, quota exhaustion detected via PTY output
+//! banners or `--model` polling drains, switches accounts, and respawns.
 
 use std::time::Duration;
 
@@ -18,6 +20,7 @@ pub const ESCAPE_BYTE: u8 = 0x1d;
 pub struct SupervisorConfig {
     pub model: Option<ModelFamily>,
     pub initial_target: Option<String>,
+    pub auto_restart: bool,
     pub poll_interval: Duration,
     pub drain_timeout: Duration,
     pub quiet: bool,
@@ -29,6 +32,7 @@ impl Default for SupervisorConfig {
         Self {
             model: None,
             initial_target: None,
+            auto_restart: false,
             poll_interval: DEFAULT_POLL_INTERVAL,
             drain_timeout: DEFAULT_DRAIN_TIMEOUT,
             quiet: false,
