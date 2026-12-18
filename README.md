@@ -50,7 +50,7 @@ Or download the raw binary and `SHA256SUMS` for your target from [GitHub Release
 
 ```sh
 sha256sum -c SHA256SUMS
-install -Dm755 agyva-0.1.4-x86_64-unknown-linux-gnu ~/.local/bin/agyva
+install -Dm755 agyva-0.1.6-x86_64-unknown-linux-gnu ~/.local/bin/agyva
 ```
 
 Or build from source:

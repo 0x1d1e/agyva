@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-18
+
 ### Added
 
 - `agyva wrap --auto-restart` opts in to hands-free account rotation when `agy` prints an `"Individual quota reached"` banner on the PTY or when `--model` polling crosses 90% usage with an eligible standby account, excluding already-exhausted session accounts to prevent ping-pong loops.
