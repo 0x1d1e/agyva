@@ -8,7 +8,7 @@ Only `main` and the latest `0.1.x` release are supported. There are no LTS branc
 
 ## Reporting a vulnerability
 
-Use GitHub's private advisory form: <https://github.com/0x1d1e/agyva/security/advisories/new>. If unavailable, contact the maintainer via GitHub.
+Use GitHub's private advisory form: <https://github.com/LazyGreed/agyva/security/advisories/new>. If unavailable, contact the maintainer via GitHub.
 
 Include:
 - `agyva version` output and build source (release binary or source commit id).

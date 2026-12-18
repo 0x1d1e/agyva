@@ -20,7 +20,7 @@ env:
 jobs:
   build:
     # The workflow is inert on forks; releases are only built from the main repo.
-    if: github.repository == '0x1d1e/agyva'
+    if: github.repository == 'LazyGreed/agyva'
     name: release (${{ matrix.target }})
     permissions:
       contents: read
@@ -90,7 +90,7 @@ jobs:
             dist/SHA256SUMS
 
   publish:
-    if: github.repository == '0x1d1e/agyva'
+    if: github.repository == 'LazyGreed/agyva'
     name: publish draft release
     needs: build
     permissions:

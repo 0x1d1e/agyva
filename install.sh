@@ -3,7 +3,7 @@
 # Usage: ./install.sh [--version <vX.Y.Z>] [--prefix <dir>] [--uninstall] [--help]
 set -eu
 
-REPO="0x1d1e/agyva"
+REPO="LazyGreed/agyva"
 PREFIX="${HOME}/.local"
 VERSION=""
 UNINSTALL=0

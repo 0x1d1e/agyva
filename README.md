@@ -1,8 +1,8 @@
 # agyva
 
-[![CI](https://github.com/0x1d1e/agyva/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/0x1d1e/agyva/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/github/license/0x1d1e/agyva.svg)](LICENSE)
-[![Latest release](https://img.shields.io/github/v/release/0x1d1e/agyva?include_prereleases&sort=semver)](https://github.com/0x1d1e/agyva/releases)
+[![CI](https://github.com/LazyGreed/agyva/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LazyGreed/agyva/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/LazyGreed/agyva.svg)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/LazyGreed/agyva?include_prereleases&sort=semver)](https://github.com/LazyGreed/agyva/releases)
 
 Account, quota, custom endpoint, and profile manager for Google's Antigravity CLI (`agy`).
 
@@ -41,12 +41,12 @@ Rendered from sanitized real cache data (no live verification). The [Accounts ov
 Linux (`x86_64`, `aarch64`) and macOS (`x86_64`, `aarch64`) via [`install.sh`](install.sh):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/0x1d1e/agyva/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/LazyGreed/agyva/main/install.sh | sh
 ```
 
 The script verifies the raw binary against `SHA256SUMS` and installs to `~/.local/bin/agyva`. Options via `sh -s --`: `--version <vX.Y.Z>`, `--prefix <dir>`, `--uninstall`.
 
-Or download the raw binary and `SHA256SUMS` for your target from [GitHub Releases](https://github.com/0x1d1e/agyva/releases) (no `.tar.gz` archives; 6 targets for Linux, macOS, and Windows x64/ARM64):
+Or download the raw binary and `SHA256SUMS` for your target from [GitHub Releases](https://github.com/LazyGreed/agyva/releases) (no `.tar.gz` archives; 6 targets for Linux, macOS, and Windows x64/ARM64):
 
 ```sh
 sha256sum -c SHA256SUMS
@@ -56,7 +56,7 @@ install -Dm755 agyva-0.1.6-x86_64-unknown-linux-gnu ~/.local/bin/agyva
 Or build from source:
 
 ```sh
-git clone https://github.com/0x1d1e/agyva.git && cd agyva
+git clone https://github.com/LazyGreed/agyva.git && cd agyva
 cargo install --path . --locked
 ```
 

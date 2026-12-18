@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 use crate::core::error::{Error, Result};
 
 /// The one endpoint agyva ever contacts (GitHub API, HTTPS only).
-pub const UPDATE_REPO_API: &str = "https://api.github.com/repos/0x1d1e/agyva/releases/latest";
+pub const UPDATE_REPO_API: &str = "https://api.github.com/repos/LazyGreed/agyva/releases/latest";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CACHE_SCHEMA_VERSION: u32 = 1;
 const CACHE_OK_TTL_SECS: i64 = 86_400;
@@ -556,7 +556,7 @@ mod origin_tests {
     #[test]
     fn release_origins_are_exact() {
         assert!(release_origin(
-            "https://api.github.com/repos/0x1d1e/agyva/releases/latest"
+            "https://api.github.com/repos/LazyGreed/agyva/releases/latest"
         ));
         assert!(release_origin(
             "https://objects.githubusercontent.com/x?y=1"
