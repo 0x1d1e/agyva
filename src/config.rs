@@ -19,10 +19,6 @@ pub const KEYS: &[(&str, &str)] = &[
     ),
     ("color", "terminal colors: auto | always | never"),
     (
-        "allow_untested_agy",
-        "accept agy versions outside the known-good range: true | false",
-    ),
-    (
         "checkpoints_keep",
         "number of pre-switch checkpoints to keep (1-20)",
     ),
@@ -164,6 +160,8 @@ pub struct Config {
     pub backend: BackendKind,
     pub vault_key: VaultKeyMode,
     pub color: ColorChoice,
+    /// Deprecated no-op kept so existing `config.toml` files still load.
+    #[serde(default, skip_serializing)]
     pub allow_untested_agy: bool,
     pub checkpoints_keep: u8,
     pub check_updates: bool,
@@ -319,7 +317,6 @@ impl Config {
             "backend" => self.backend.as_str().into(),
             "vault_key" => self.vault_key.as_str().into(),
             "color" => self.color.as_str().into(),
-            "allow_untested_agy" => self.allow_untested_agy.to_string(),
             "check_updates" => self.check_updates.to_string(),
             "checkpoints_keep" => self.checkpoints_keep.to_string(),
             "lock_timeout_secs" => self.lock_timeout_secs.to_string(),
@@ -361,7 +358,6 @@ impl Config {
             "backend" => next.backend = value.parse().map_err(bad)?,
             "vault_key" => next.vault_key = value.parse().map_err(bad)?,
             "color" => next.color = value.parse().map_err(bad)?,
-            "allow_untested_agy" => next.allow_untested_agy = parse_bool(value).map_err(bad)?,
             "check_updates" => next.check_updates = parse_bool(value).map_err(bad)?,
             "policy_acknowledged" => next.policy_acknowledged = parse_bool(value).map_err(bad)?,
             "auto_switch_ack" => next.auto_switch_ack = parse_bool(value).map_err(bad)?,
@@ -433,7 +429,6 @@ impl Config {
             "backend" => next.backend = def.backend,
             "vault_key" => next.vault_key = def.vault_key,
             "color" => next.color = def.color,
-            "allow_untested_agy" => next.allow_untested_agy = def.allow_untested_agy,
             "check_updates" => next.check_updates = def.check_updates,
             "checkpoints_keep" => next.checkpoints_keep = def.checkpoints_keep,
             "lock_timeout_secs" => next.lock_timeout_secs = def.lock_timeout_secs,
@@ -496,9 +491,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c/config.toml");
         let mut c = Config::default();
-        c.set("allow_untested_agy", "true").unwrap();
+        c.set("check_updates", "false").unwrap();
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
+        std::fs::write(&path, "allow_untested_agy = true\n").unwrap();
+        assert!(Config::load(&path).is_ok());
         std::fs::write(&path, "bogus = 1\n").unwrap();
         assert!(Config::load(&path).is_err());
     }

@@ -10,7 +10,7 @@
 | --- | --- |
 | `cli` | `clap` parser (`mod.rs`), dispatch (`commands.rs`, `endpoints_cmd.rs`, `profiles_cmd.rs`, `watch_cmd.rs`, `monitor_cmd.rs`), rendering (`output.rs`, `usage_out.rs`). |
 | `core` | Domain: `app`, `add`, `switch`, `recover`, `manage`, `rekey`, `checkpoints`, `status`, `doctor`, `endpoints`, `protocol`, `bridge`, `profile`, `app_integrations`, `quota`, `quota_cache`, `quota_history`, `health`, `provider`, `refresh`, `usage`, `watch`, `monitor`, `route`, `route_config`, `route_apply`, `auto`, `catalog`, `dashboard`, `registry`, `selector`, `view`, `failpoint`. |
-| `agy` | `agy` discovery, compatibility gate, credential parsing, companion state, session detection, `models` and `/usage` runners/parsers. |
+| `agy` | `agy` discovery, version parsing, credential parsing, companion state, session detection, `models` and `/usage` runners/parsers. |
 | `storage` | AES-256-GCM `vault`, `vault_key`, OS `keyring`, `fsutil` atomic IO, `lock` (`fs4`), `journal`. |
 | `paths`, `config` | Platform dir resolution (`Env` snapshot) and `config.toml`. |
 | `notify`, `updater` | Desktop notifications (`notify-rust`) and GitHub Releases updater (`ureq`). |
@@ -47,7 +47,7 @@ Account ids are the first 10 lowercase hex characters of `SHA-256(sub)` (falling
 
 ## Switching (journaled)
 
-1. Acquire lock; fail with exit 3 if a journal is pending; check `agy` version gate.
+1. Acquire lock; fail with exit 3 if a journal is pending.
 2. Read live `agy` login and write encrypted checkpoint (`*.keep.ckpt` if unsaved and `--force`).
 3. Journal `Prepared`; re-read live login to confirm unchanged.
 4. Save outgoing account's live credential back to its `.snap`.

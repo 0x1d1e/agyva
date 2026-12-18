@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Changed
+
+- Removed the `agy` `1.5.x` version restriction (`error: refusing to continue: agy <ver> (untested; known-good is 1.5.x)`). Any `agy` version (including `1.6.0+`) is now accepted directly while credential-shape validation still applies. Existing `config.toml` files with `allow_untested_agy` and scripts passing `--allow-untested` remain accepted as deprecated no-ops.
+
 ## [0.1.5] - 2026-12-04
 
 ### Added

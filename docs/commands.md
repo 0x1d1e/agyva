@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Dashboard](dashboard.md) · [JSON and exit codes](json.md) · [Security](security.md)
 
-Run `agyva --help` for task groups or `agyva <command> --help` for flags. Global flags: `--allow-untested` (bypass `agy` version gate) and `-q` / `--quiet` (suppress notices). Bare `agyva` opens the TUI on a TTY, or prints help otherwise.
+Run `agyva --help` for task groups or `agyva <command> --help` for flags. Global flag: `-q` / `--quiet` (suppress notices). Bare `agyva` opens the TUI on a TTY, or prints help otherwise.
 
 ## Save and manage accounts
 
@@ -138,7 +138,7 @@ agyva models --refresh  # bounded `agy models` for active account (10s timeout)
 agyva models --json
 ```
 
-Cached in `<cache>/models.json` for `models_cache_secs` (86400s). `--refresh` respects the `agy` version gate (`--allow-untested` to bypass).
+Cached in `<cache>/models.json` for `models_cache_secs` (86400s).
 
 ### Route-aware monitor
 
@@ -264,7 +264,6 @@ Re-encrypts all snapshots and checkpoints atomically before committing `vault.js
 
 | Setting | Default / values |
 | --- | --- |
-| `allow_untested_agy` | `false`; accept `agy` versions outside `1.5.x`. |
 | `auto_switch_ack` | `false`; explicit opt-in ack for route auto-switch. |
 | `auto_switch_candidate_max_age_secs` | `21600` (60-604800); max cache age for standby candidates. |
 | `auto_switch_cooldown_secs` | `900` (30-86400); min seconds between switches. |

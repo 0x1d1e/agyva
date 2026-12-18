@@ -47,7 +47,6 @@ impl App {
         }
         let _lock = self.lock_login()?;
         self.require_no_pending()?;
-        self.require_compat()?;
 
         let live = self.native()?.read()?.ok_or_else(|| {
             Error::refused("agy is not logged in, so there is nothing to save")

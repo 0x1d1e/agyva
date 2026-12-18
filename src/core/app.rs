@@ -50,9 +50,6 @@ pub struct App {
     pub(crate) failpoints: Failpoints,
     pub(crate) kdf: Option<KdfParams>,
     pub(crate) compat_override: Option<Compat>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    wrap_compat: OnceCell<Compat>,
-    pub(crate) allow_untested: bool,
     had_env_passphrase: bool,
     pub(crate) lock_timeout: Duration,
     /// How long a refresh waits for the refresh lock before skipping.
@@ -96,7 +93,6 @@ impl App {
             lock_timeout: Duration::from_secs(config.lock_timeout_secs),
             refresh_wait: Duration::from_secs(2),
             refresh_grace: REFRESH_GRACE,
-            allow_untested: config.allow_untested_agy,
             vault_mode: config.vault_key,
             dirs,
             agy,
@@ -113,8 +109,6 @@ impl App {
             transport_override: None,
             session_scan: crate::agy::sessions::SessionScan::default(),
             compat_override: None,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            wrap_compat: OnceCell::new(),
             native_override: None,
             native: OnceCell::new(),
             vault: OnceCell::new(),
@@ -126,7 +120,7 @@ impl App {
     /// `AGYVA_CONFIG_DIR`, `AGYVA_STATE_DIR` and `AGYVA_AGY_HOME` too) the OS
     /// keyring is never touched: the vault key falls back to a passphrase
     /// vault.
-    pub fn from_env(env: Env, allow_untested: bool) -> Result<Self> {
+    pub fn from_env(env: Env) -> Result<Self> {
         // First: a half-configured sandbox must fail before anything is read.
         let sandbox = discovery::sandbox(&env)?;
         let dirs = Dirs::resolve(&env)?;
@@ -142,7 +136,6 @@ impl App {
         let mut app = Self::new(dirs, agy, env, config);
         app.failpoints = failpoints;
         app.vault_mode = vault_mode;
-        app.allow_untested |= allow_untested;
         if sandbox {
             let sealed = MemoryKeyring::new();
             sealed.set_failure(Some(StoreErrorKind::Unavailable));
@@ -265,22 +258,9 @@ impl App {
     }
 
     pub fn compat(&self) -> Compat {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let Some(compat) = self.wrap_compat.get() {
-            return compat.clone();
-        }
         self.compat_override
             .clone()
             .unwrap_or_else(|| discovery::detect_compat(&self.env))
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) fn cache_wrap_compat(&self, compat: Compat) {
-        let _ = self.wrap_compat.set(compat);
-    }
-
-    pub(crate) fn require_compat(&self) -> Result<()> {
-        self.compat().require(self.allow_untested)
     }
 
     /// agy's live credential store, chosen lazily (read-only commands that
@@ -422,12 +402,7 @@ impl App {
         app.secrets = self.secrets.clone();
         app.native_override = self.native_override.as_ref().or(self.native.get()).cloned();
         app.provider_override = self.provider_override.clone();
-        app.compat_override = self
-            .wrap_compat
-            .get()
-            .or(self.compat_override.as_ref())
-            .cloned();
-        app.allow_untested = self.allow_untested;
+        app.compat_override = self.compat_override.clone();
         app
     }
 

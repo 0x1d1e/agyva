@@ -157,7 +157,6 @@ impl App {
         wrap: Option<WrapSwitchGuard<'_>>,
     ) -> Result<SwitchOutcome> {
         self.require_no_pending()?;
-        self.require_compat()?;
 
         let mut reg = self.load_registry()?;
         let target = if wrap

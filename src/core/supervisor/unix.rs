@@ -1,5 +1,5 @@
 use std::io::{self, IsTerminal};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::thread::{self, JoinHandle};
@@ -7,9 +7,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
-use crate::agy::compatibility::{Compat, parse_version};
 use crate::agy::discovery;
-use crate::agy::usage_run::{RunLimits, run_with_args_until};
 use crate::core::app::{App, LoginLock};
 use crate::core::error::{Error, ErrorKind, Result, exit};
 use crate::core::health::AccountHealth;
@@ -92,12 +90,6 @@ enum SessionEnd {
 impl Supervisor<'_> {
     fn run(&self) -> Result<i32> {
         let app = self.app;
-        if self.cfg.initial_target.is_some() || self.cfg.model.is_some() {
-            let Some(compat) = self.compatibility()? else {
-                return Ok(exit::OK);
-            };
-            app.cache_wrap_compat(compat);
-        }
 
         let Some(lock) = self.login_lock(None)? else {
             return Ok(exit::OK);
@@ -160,14 +152,6 @@ impl Supervisor<'_> {
     fn spawn(&self, args: &[String]) -> Result<Option<ChildSession>> {
         self.term.switch.store(false, SeqCst);
         ChildSession::spawn(&self.bin, args, &self.cwd, self.term)
-    }
-
-    fn compatibility(&self) -> Result<Option<Compat>> {
-        if let Some(compat) = &self.app.compat_override {
-            return Ok(Some(compat.clone()));
-        }
-        let bin = self.bin.clone();
-        Worker::start(move |cancelled| Ok(probe_version(&bin, cancelled)))?.wait(self.term)
     }
 
     fn login_lock(&self, refresh: Option<StateLock>) -> Result<Option<LoginLock>> {
@@ -352,11 +336,6 @@ impl Supervisor<'_> {
         let Some(target) = self.manual_target(id)? else {
             return Ok(None);
         };
-        let Some(compat) = self.compatibility()? else {
-            return Ok(None);
-        };
-        compat.require(self.app.allow_untested)?;
-        self.app.cache_wrap_compat(compat);
         self.app.require_wrap_identity(id)?;
         Ok(Some(target))
     }
@@ -564,19 +543,4 @@ impl<T> Drop for Worker<T> {
             }
         }
     }
-}
-
-fn probe_version(bin: &Path, cancelled: &AtomicBool) -> Compat {
-    let limits = RunLimits {
-        timeout: Duration::from_secs(2),
-        max_bytes: 4096,
-    };
-    Compat::assess(
-        run_with_args_until(bin, &["--version"], &limits, cancelled)
-            .map_err(|e| e.to_string())
-            .and_then(|out| {
-                parse_version(&out.stdout)
-                    .ok_or_else(|| "could not parse `agy --version` output".into())
-            }),
-    )
 }

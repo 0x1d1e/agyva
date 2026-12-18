@@ -13,7 +13,7 @@ Evidence labels used below:
 
 | Area | Label | Notes |
 | --- | --- | --- |
-| `agy --version` gate | ENFORCED (gate); OBSERVED-LOCALLY (format, 1.5.9) | Parses `agy X.Y.Z`, accepts `1.5.x`, and refuses others or undetectable versions unless `--allow-untested` or `allow_untested_agy = true`. |
+| `agy --version` detection | OBSERVED-LOCALLY (format, 1.5.9) | Parses `agy X.Y.Z` for `agyva version`, `status`, and `doctor`. No version restriction is enforced; credential-shape validation still applies. |
 | `agy -p "/usage" --output-format json` | OBSERVED-LOCALLY (1.5.9) | Parses `{status, response, usage}` and `command.data.groups[].buckets[]` (`window` `5h`/`weekly`, `remaining_fraction`, `reset_time`). Unknown shapes map to `Unavailable(schema_changed)`. |
 | Active-only quota | FROM-REFERENCE (design constraint) | Assumes `/usage` inspects the active login only; `agyva` never swaps credentials to query standby accounts. |
 | Credential document shape | OBSERVED-LOCALLY (1.5.9, consumer, Linux) | Observed keys: `token` (`access_token`, `token_type`, `refresh_token`, `expiry`, `expires_in`), `auth_method` (`"consumer"`), `id_token_email`. `id_token` is optional. GCP (`project_id`/`region`) shapes are accepted but **UNVERIFIED**. Identity precedence: `id_token` `sub`, JWT `email`, `id_token_email`, `sha256(refresh_token)`. Written verbatim. |

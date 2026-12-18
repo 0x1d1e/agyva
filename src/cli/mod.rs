@@ -55,8 +55,8 @@ with AGYVA_TEST_MODE=1.";
     propagate_version = true
 )]
 pub struct Cli {
-    /// Allow agy versions that agyva has not been verified against.
-    #[arg(long, global = true)]
+    /// Deprecated no-op kept for CLI backwards compatibility.
+    #[arg(long, global = true, hide = true)]
     pub allow_untested: bool,
 
     /// Suppress non-essential notices and advisory output.

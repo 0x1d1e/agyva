@@ -141,7 +141,7 @@ pub fn account_id_for_sub(sub: &str) -> String {
 fn incompatible(why: &str) -> Error {
     Error::new(
         ErrorKind::Incompatible,
-        format!("the credential does not look like an agy 1.5.x login: {why}"),
+        format!("the credential does not look like an agy login: {why}"),
     )
     .hint("agyva only handles formats it understands; try `agyva doctor`, or re-login with `agy`")
 }

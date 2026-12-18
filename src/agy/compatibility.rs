@@ -1,12 +1,7 @@
-//! Version-aware compatibility gate. Known-good: agy 1.5.x. Anything else
-//! fails closed unless the user opts in with `--allow-untested` (or the
-//! `allow_untested_agy` config key); credential-shape validation still applies.
+//! `agy --version` detection and parsing. All `agy` versions are accepted;
+//! credential-shape validation still applies.
 
 use std::fmt;
-
-use crate::core::error::{Error, ErrorKind, Result};
-
-pub const KNOWN_GOOD: &str = "1.5.x";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgyVersion {
@@ -43,7 +38,6 @@ pub fn parse_version(output: &str) -> Option<AgyVersion> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Compat {
     Supported(AgyVersion),
-    Untested(AgyVersion),
     /// Could not determine the version (agy missing or unparseable output).
     Unknown(String),
 }
@@ -51,15 +45,14 @@ pub enum Compat {
 impl Compat {
     pub fn assess(detected: std::result::Result<AgyVersion, String>) -> Self {
         match detected {
-            Ok(v) if v.major == 1 && v.minor == 5 => Self::Supported(v),
-            Ok(v) => Self::Untested(v),
+            Ok(v) => Self::Supported(v),
             Err(why) => Self::Unknown(why),
         }
     }
 
     pub fn version_string(&self) -> Option<String> {
         match self {
-            Self::Supported(v) | Self::Untested(v) => Some(v.to_string()),
+            Self::Supported(v) => Some(v.to_string()),
             Self::Unknown(_) => None,
         }
     }
@@ -70,28 +63,8 @@ impl Compat {
 
     pub fn summary(&self) -> String {
         match self {
-            Self::Supported(v) => format!("agy {v} (supported)"),
-            Self::Untested(v) => format!("agy {v} (untested; known-good is {KNOWN_GOOD})"),
+            Self::Supported(v) => format!("agy {v}"),
             Self::Unknown(why) => format!("agy version unknown ({why})"),
-        }
-    }
-
-    /// Gate for operations that read or write agy's credential format.
-    pub fn require(&self, allow_untested: bool) -> Result<()> {
-        match self {
-            Self::Supported(_) => Ok(()),
-            _ if allow_untested => {
-                tracing::warn!("proceeding with {} because untested agy versions are allowed", self.summary());
-                Ok(())
-            }
-            other => Err(Error::new(
-                ErrorKind::Incompatible,
-                format!("refusing to continue: {}", other.summary()),
-            )
-            .hint(
-                "agyva only writes credential formats it was verified against. If you accept the risk, \
-                 rerun with --allow-untested (or `agyva config set allow_untested_agy true`)",
-            )),
         }
     }
 }
@@ -116,21 +89,20 @@ mod tests {
     }
 
     #[test]
-    fn gate_fails_closed() {
-        let ok = Compat::assess(Ok(AgyVersion {
-            major: 1,
-            minor: 5,
-            patch: 9,
-        }));
-        assert!(ok.require(false).is_ok());
-        let newer = Compat::assess(Ok(AgyVersion {
-            major: 1,
-            minor: 6,
-            patch: 0,
-        }));
-        assert!(newer.require(false).is_err());
-        assert!(newer.require(true).is_ok());
+    fn accepts_any_parsed_version() {
+        for (major, minor, patch) in [(1, 5, 9), (1, 6, 0), (2, 0, 0)] {
+            let v = AgyVersion {
+                major,
+                minor,
+                patch,
+            };
+            let compat = Compat::assess(Ok(v));
+            assert_eq!(compat, Compat::Supported(v));
+            assert!(compat.is_supported());
+            assert_eq!(compat.summary(), format!("agy {major}.{minor}.{patch}"));
+        }
         let unknown = Compat::assess(Err("agy not found".into()));
-        assert!(unknown.require(false).is_err());
+        assert!(!unknown.is_supported());
+        assert_eq!(unknown.version_string(), None);
     }
 }

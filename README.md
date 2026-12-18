@@ -30,11 +30,11 @@ Rendered from sanitized real cache data (no live verification). The [Accounts ov
 
 ## Requirements
 
-- `agy` `1.5.x` installed and signed in separately (`agyva` does not sign in for you).
+- `agy` installed and signed in separately (`agyva` does not sign in for you).
 - Credential store: OS keyring (Linux Secret Service, macOS Keychain, Windows Credential Manager), native token file (`backend = file`), or passphrase vault (`vault_key = passphrase`). See [Antigravity setup](docs/antigravity.md#choose-a-credential-store).
 - Building from source requires Rust 1.88+.
 
-The compatibility gate accepts `agy` `1.5.x` (observed on `1.5.9`). **Keyring write compatibility with real `agy` remains unverified**; see [compatibility](docs/compatibility.md).
+`agyva` accepts any `agy` version (credential and `/usage` shapes were observed on `1.5.9`; credential-shape validation still applies). **Keyring write compatibility with real `agy` remains unverified**; see [compatibility](docs/compatibility.md).
 
 ## Install
 

@@ -189,15 +189,15 @@ fn spawn_watchdog(tty: Tty, heartbeat: Arc<AtomicU64>, start: Instant) {
 }
 
 /// Open the interface against the real environment.
-pub fn run_tui(env: Env, allow_untested: bool) -> Result<i32> {
-    let settings = crate::core::app::App::from_env(env.clone(), allow_untested)?;
+pub fn run_tui(env: Env) -> Result<i32> {
+    let settings = crate::core::app::App::from_env(env.clone())?;
     let color = crate::cli::output::color_enabled(
         settings.config.color,
         env.get("NO_COLOR").is_some_and(|value| !value.is_empty()),
         true,
     );
     drop(settings);
-    let backend: Arc<dyn Backend> = Arc::new(AppBackend::from_env(env, allow_untested));
+    let backend: Arc<dyn Backend> = Arc::new(AppBackend::from_env(env));
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     // Signals that do not arrive as key presses (kill -INT/-TERM, hangup).

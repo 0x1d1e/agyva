@@ -72,7 +72,7 @@ Auto-switch is off by default and gated by:
 See [compatibility matrix](compatibility.md#matrix):
 - Linux Secret Service write compatibility (`application/octet-stream` vs `go-keyring`'s `text/plain`) is unverified against real `agy`. Use `backend = file` if needed.
 - macOS Keychain and Windows Credential Manager backends are implemented and CI-configured, unverified locally on hardware.
-- Version gate accepts `agy` `1.5.x` (`1.5.9` observed); other versions require `--allow-untested` or `allow_untested_agy = true`.
+- Credential and `/usage` shapes were observed on `agy 1.5.9`; `agyva` accepts any `agy` version and relies on credential-shape validation instead of a version gate.
 
 ## Reporting
 

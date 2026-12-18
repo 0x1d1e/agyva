@@ -121,7 +121,7 @@ impl Error {
                 "run `agyva doctor`; restore a corrupt file from a backup if you have one"
             }
             ErrorKind::Incompatible => {
-                "run `agyva version` to see the agy version; `--allow-untested` tries it anyway"
+                "run `agyva version` and `agyva doctor`; credential format may have changed in this agy build"
             }
             ErrorKind::NotImplemented => "it is planned for a later release",
             ErrorKind::SimulatedCrash => return None,

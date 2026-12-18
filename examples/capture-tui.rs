@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("use scripts/capture-tui.sh; every capture directory must be isolated".into());
     }
-    let app = App::from_env(env, false)?;
+    let app = App::from_env(env)?;
     let dashboard = app.dashboard(RefreshMode::Skip)?;
     let mut state = AppState::new((96, 26), Utc::now());
     state.color = false;

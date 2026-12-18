@@ -1047,18 +1047,18 @@ fn cached_suspension_health_also_blocks_the_models_tick() {
     assert_eq!(fake.model_calls(), 0);
 }
 
-/// An agy build we were never verified against is not spawned from a
-/// background tick: skip with a note instead of erroring.
+/// Newer agy builds (e.g. 1.6.0) are not blocked by a version gate and refresh
+/// the model catalog normally.
 #[test]
-fn untested_agy_version_skips_the_models_tick() {
+fn newer_agy_version_refreshes_models_normally() {
     let rig = Rig::new();
     rig.add_all(&[ALICE]);
     let fake = common::fake_agy::FakeAgy::install(&rig.tmp.path().join("fakeagy"));
     let app = rig
         .app_with_agy(&fake)
-        .with_compat(agyva::agy::compatibility::Compat::Unknown(
-            "unparseable version".into(),
-        ));
+        .with_compat(agyva::agy::compatibility::Compat::assess(Ok(
+            agyva::agy::compatibility::parse_version("agy 1.6.0").unwrap(),
+        )));
     rig.login(ALICE);
     fake.models(MODELS_TSV);
     let now = Utc::now();
@@ -1066,20 +1066,9 @@ fn untested_agy_version_skips_the_models_tick() {
     let out = app.refresh_models_at(true, now).unwrap();
     assert_eq!(
         out.status,
-        agyva::core::catalog::ModelsRefreshStatus::Skipped
+        agyva::core::catalog::ModelsRefreshStatus::Refreshed
     );
-    let note = out.note.clone().unwrap_or_default();
-    assert!(
-        note.contains("unparseable"),
-        "the note carries the compat refusal: {note:?}"
-    );
-    // The escape hatch is the untested opt-in, not another refresh: `--force`
-    // does not bypass the compat gate (same as the quota reader).
-    assert!(
-        note.contains("--allow-untested") && !note.contains("--refresh"),
-        "the note names the real escape hatch: {note:?}"
-    );
-    assert_eq!(fake.model_calls(), 0, "unsupported agy is never spawned");
+    assert_eq!(fake.model_calls(), 1);
 }
 
 /// A removed account's catalog entry is pruned instead of lingering forever

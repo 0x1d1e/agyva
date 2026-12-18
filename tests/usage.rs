@@ -279,7 +279,7 @@ fn exhausted_enabled_group_is_quota_limited_but_disabled_is_not() {
 
 #[cfg(unix)]
 #[test]
-fn no_provider_when_agy_is_missing_or_untested() {
+fn no_provider_when_agy_is_missing_but_newer_versions_work() {
     let w = World::new();
     let mut app = w.rig.app();
     app.env = agyva::paths::Env::from_pairs([(
@@ -294,12 +294,12 @@ fn no_provider_when_agy_is_missing_or_untested() {
         .rig
         .app_with_agy(&w.fake)
         .with_compat(agyva::agy::compatibility::Compat::assess(Ok(
-            agyva::agy::compatibility::parse_version("agy 2.0.0").unwrap(),
+            agyva::agy::compatibility::parse_version("agy 1.6.0").unwrap(),
         )));
     w.fake.ok(0.5, 0.5);
     let out = app.refresh_active(false).unwrap();
-    assert_eq!(reason(&out), UnavailableReason::NoProvider);
-    assert_eq!(w.fake.calls(), 0, "an unsupported agy is not run");
+    assert!(out.live.is_some(), "newer agy versions are accepted");
+    assert_eq!(w.fake.calls(), 1);
 }
 
 #[cfg(unix)]

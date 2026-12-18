@@ -175,8 +175,7 @@ impl App {
             "agy",
             level,
             compat.summary(),
-            (!compat.is_supported())
-                .then_some("add/use refuse untested agy versions unless --allow-untested is given"),
+            (!compat.is_supported()).then_some("install agy or set AGYVA_AGY_BIN"),
         );
 
         self.check_agy_extras(&mut c);

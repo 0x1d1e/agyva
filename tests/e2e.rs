@@ -399,14 +399,17 @@ fn help_completions_config_and_version() {
 
 #[cfg(unix)]
 #[test]
-fn untested_agy_versions_need_an_explicit_flag() {
+fn any_agy_version_is_accepted() {
     let sb = Sandbox::new();
-    std::fs::write(sb.p("agy"), "#!/bin/sh\necho 'agy 9.9.9'\n").expect("fake agy");
+    std::fs::write(sb.p("agy"), "#!/bin/sh\necho 'agy 1.6.0'\n").expect("fake agy");
     sb.login("sub-alice", "alice@example.invalid", "alice");
     let r = sb.run(&["add"]);
-    assert_ne!(r.code, 0, "{}", r.all());
-    assert!(r.err.contains("hint:"));
-    assert_eq!(sb.run(&["--allow-untested", "add"]).code, 0);
+    assert_eq!(r.code, 0, "{}", r.all());
+    std::fs::write(sb.p("agy"), "#!/bin/sh\necho 'agy 9.9.9'\n").expect("fake agy");
+    let r = sb.run(&["add", "--refresh"]);
+    assert_eq!(r.code, 0, "{}", r.all());
+    // Deprecated flag remains accepted as a no-op for script compatibility.
+    assert_eq!(sb.run(&["--allow-untested", "status"]).code, 0);
 }
 
 // ---------------------------------------------------------------- round 3

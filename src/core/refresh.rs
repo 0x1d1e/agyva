@@ -132,10 +132,6 @@ impl App {
         let Some(bin) = discovery::find_agy(&self.env) else {
             return none("agy was not found on PATH (set AGYVA_AGY_BIN to override)".into());
         };
-        let compat = self.compat();
-        if compat.require(self.allow_untested).is_err() {
-            return none(format!("{}; usage reading is disabled", compat.summary()));
-        }
         Arc::new(AgyUsageProvider {
             bin,
             limits: RunLimits::default(),

@@ -19,7 +19,7 @@ agyva doctor
 
 On headless systems without D-Bus, `agyva`'s vault falls back to a passphrase (`vault_key = auto` or `passphrase`), while `agy`'s own login must use `backend = file`.
 
-The version gate accepts `agy` `1.5.x` (consumer credential and quota shapes observed on `1.5.9`; enterprise/GCP shapes are unverified). Run `agyva version` and `agyva doctor` to inspect your setup. Use `--allow-untested` or `agyva config set allow_untested_agy true` to bypass the version gate at your own risk.
+`agyva` accepts any `agy` version (consumer credential and quota shapes were observed on `1.5.9`; enterprise/GCP shapes are unverified). Run `agyva version` and `agyva doctor` to inspect your setup.
 
 ## Read quota and health
 

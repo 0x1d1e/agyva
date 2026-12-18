@@ -110,8 +110,8 @@ impl AppBackend {
         }
     }
 
-    pub fn from_env(env: Env, allow_untested: bool) -> Self {
-        Self::new(Arc::new(move || App::from_env(env.clone(), allow_untested)))
+    pub fn from_env(env: Env) -> Self {
+        Self::new(Arc::new(move || App::from_env(env.clone())))
     }
 }
 

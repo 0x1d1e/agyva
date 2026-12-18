@@ -185,7 +185,7 @@ pub fn run(cli: Cli, env: Env, io: &mut Io<'_>) -> Result<i32> {
         // Bare `agyva`: the interactive view on a terminal, help otherwise.
         // Both ends must be terminals: it reads keys and draws a full screen.
         if io.stdout_tty && io.stdin_tty {
-            return crate::tui::run_tui(env, cli.allow_untested);
+            return crate::tui::run_tui(env);
         }
         Cli::command().write_long_help(&mut io.out).map_err(w)?;
         writeln!(io.out).map_err(w)?;
@@ -211,7 +211,7 @@ pub fn run(cli: Cli, env: Env, io: &mut Io<'_>) -> Result<i32> {
             other => other.map(|()| exit::OK).map_err(w),
         };
     }
-    let app = App::from_env(env.clone(), cli.allow_untested)?;
+    let app = App::from_env(env.clone())?;
     let st = style(&app, io, &env);
     dispatch(&app, command, io, st, quiet)
 }
